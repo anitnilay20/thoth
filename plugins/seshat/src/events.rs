@@ -831,7 +831,10 @@ fn open_filter_match(st: &State, index: usize) {
         }
         crate::db::Engine::MongoDb => (
             m.database.clone(),
-            format!(r#"{{"collection": "{}", "filter": {{}}, "limit": 100}}"#, m.name),
+            format!(
+                r#"{{"collection": "{}", "filter": {{}}, "limit": 100}}"#,
+                m.name
+            ),
         ),
         crate::db::Engine::Kafka => (None, format!("CONSUME {}", m.name)),
     };

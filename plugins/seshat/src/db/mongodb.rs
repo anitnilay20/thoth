@@ -47,7 +47,11 @@ impl DbAdapter for MongoDb {
 
     fn list_databases(&self, p: &Profile) -> Result<Vec<String>, String> {
         let mut conn = connect_and_auth(p)?;
-        let res = run_cmd(&mut conn, "admin", &json!({ "listDatabases": 1, "nameOnly": true }))?;
+        let res = run_cmd(
+            &mut conn,
+            "admin",
+            &json!({ "listDatabases": 1, "nameOnly": true }),
+        )?;
         let mut out: Vec<String> = res
             .get("databases")
             .and_then(Value::as_array)
@@ -68,7 +72,11 @@ impl DbAdapter for MongoDb {
 
     fn list_tables(&self, p: &Profile, schema: &str) -> Result<Vec<TableInfo>, String> {
         let mut conn = connect_and_auth(p)?;
-        let db = if schema.is_empty() { active_db(p) } else { schema };
+        let db = if schema.is_empty() {
+            active_db(p)
+        } else {
+            schema
+        };
         let res = run_cmd(&mut conn, db, &json!({ "listCollections": 1 }))?;
         let mut out: Vec<TableInfo> = res
             .get("cursor")
@@ -122,18 +130,20 @@ impl DbAdapter for MongoDb {
         table: &str,
     ) -> Result<TableDetail, String> {
         let mut conn = connect_and_auth(p)?;
-        let db = if schema.is_empty() { active_db(p) } else { schema };
-        let res = run_cmd(
-            &mut conn,
-            db,
-            &json!({ "find": table, "limit": 20 }),
-        )?;
+        let db = if schema.is_empty() {
+            active_db(p)
+        } else {
+            schema
+        };
+        let res = run_cmd(&mut conn, db, &json!({ "find": table, "limit": 20 }))?;
         let docs = extract_batch(&res);
         let mut field_types: BTreeMap<String, &'static str> = BTreeMap::new();
         for doc in &docs {
             if let Some(obj) = doc.as_object() {
                 for (k, v) in obj {
-                    field_types.entry(k.clone()).or_insert_with(|| json_type_name(v));
+                    field_types
+                        .entry(k.clone())
+                        .or_insert_with(|| json_type_name(v));
                 }
             }
         }
@@ -342,7 +352,9 @@ fn read_op_msg_reply(conn: &mut TcpShim) -> Result<Value, String> {
     let mut body = vec![0u8; msg_len - 16];
     conn.read_exact(&mut body).map_err(|e| e.to_string())?;
     if op_code != OP_MSG {
-        return Err(format!("Unexpected MongoDB opcode {op_code} (expected OP_MSG)"));
+        return Err(format!(
+            "Unexpected MongoDB opcode {op_code} (expected OP_MSG)"
+        ));
     }
     if body.len() < 5 || body[4] != 0 {
         return Err("Unsupported OP_MSG section layout".to_string());
@@ -381,8 +393,8 @@ fn scram_sha256_auth(
         .and_then(Value::as_str)
         .ok_or_else(|| "Missing SCRAM server-first payload".to_string())?;
     let server_first_bytes = decode_b64_str(server_first_b64)?;
-    let server_first =
-        String::from_utf8(server_first_bytes).map_err(|e| format!("Invalid UTF-8 in SCRAM: {e}"))?;
+    let server_first = String::from_utf8(server_first_bytes)
+        .map_err(|e| format!("Invalid UTF-8 in SCRAM: {e}"))?;
 
     let mut r_val = "";
     let mut salt_b64 = "";
@@ -705,7 +717,10 @@ mod tests {
         let q1 = parse_mongo_query("SELECT * FROM users LIMIT 25").unwrap();
         assert_eq!(q1, json!({ "find": "users", "filter": {}, "limit": 25 }));
 
-        let q2 = parse_mongo_query(r#"{"collection": "orders", "filter": {"status": "open"}, "limit": 10}"#).unwrap();
+        let q2 = parse_mongo_query(
+            r#"{"collection": "orders", "filter": {"status": "open"}, "limit": 10}"#,
+        )
+        .unwrap();
         assert_eq!(
             q2,
             json!({ "find": "orders", "filter": {"status": "open"}, "limit": 10 })

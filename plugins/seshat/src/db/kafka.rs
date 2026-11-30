@@ -179,9 +179,18 @@ impl DbAdapter for Kafka {
             let (brokers, _) = fetch_metadata(&mut conn)?;
             return Ok(QueryResult {
                 columns: vec![
-                    Column { name: "node_id".into(), type_name: "int32".into() },
-                    Column { name: "host".into(), type_name: "string".into() },
-                    Column { name: "port".into(), type_name: "int32".into() },
+                    Column {
+                        name: "node_id".into(),
+                        type_name: "int32".into(),
+                    },
+                    Column {
+                        name: "host".into(),
+                        type_name: "string".into(),
+                    },
+                    Column {
+                        name: "port".into(),
+                        type_name: "int32".into(),
+                    },
                 ],
                 rows: brokers
                     .into_iter()
@@ -195,8 +204,14 @@ impl DbAdapter for Kafka {
             let (_, topics) = fetch_metadata(&mut conn)?;
             return Ok(QueryResult {
                 columns: vec![
-                    Column { name: "topic".into(), type_name: "string".into() },
-                    Column { name: "partitions".into(), type_name: "int32".into() },
+                    Column {
+                        name: "topic".into(),
+                        type_name: "string".into(),
+                    },
+                    Column {
+                        name: "partitions".into(),
+                        type_name: "int32".into(),
+                    },
                 ],
                 rows: topics
                     .into_iter()
@@ -216,10 +231,22 @@ impl DbAdapter for Kafka {
             .collect();
         Ok(QueryResult {
             columns: vec![
-                Column { name: "partition".into(), type_name: "int32".into() },
-                Column { name: "offset".into(), type_name: "int64".into() },
-                Column { name: "key".into(), type_name: "string".into() },
-                Column { name: "value".into(), type_name: "string".into() },
+                Column {
+                    name: "partition".into(),
+                    type_name: "int32".into(),
+                },
+                Column {
+                    name: "offset".into(),
+                    type_name: "int64".into(),
+                },
+                Column {
+                    name: "key".into(),
+                    type_name: "string".into(),
+                },
+                Column {
+                    name: "value".into(),
+                    type_name: "string".into(),
+                },
             ],
             rows,
             tag: None,
@@ -298,7 +325,9 @@ fn sasl_plain_auth(conn: &mut TcpShim, user: &str, password: &str) -> Result<(),
     if resp.len() >= 2 {
         let err_code = i16::from_be_bytes([resp[0], resp[1]]);
         if err_code != 0 {
-            return Err(format!("Kafka SASL authentication failed (code {err_code})"));
+            return Err(format!(
+                "Kafka SASL authentication failed (code {err_code})"
+            ));
         }
     }
     Ok(())
