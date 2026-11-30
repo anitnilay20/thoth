@@ -286,11 +286,7 @@ pub fn parse_hrana_pipeline(v: &Value) -> Result<QueryResult, String> {
     let affected = result.get("affected_row_count").and_then(Value::as_u64);
     let tag = affected.filter(|&n| n > 0).map(|n| format!("ROWS {n}"));
 
-    Ok(QueryResult {
-        columns,
-        rows,
-        tag,
-    })
+    Ok(QueryResult { columns, rows, tag })
 }
 
 fn decode_hrana_value(cell: &Value) -> Value {
