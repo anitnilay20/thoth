@@ -325,7 +325,10 @@ pub fn rank_candidates(
         CompletionContext::Suppress => return Vec::new(),
         CompletionContext::ColumnOf(qualifier) => {
             let q_lower = qualifier.to_ascii_lowercase();
-            let target_table = aliases.get(&q_lower).map(String::as_str).unwrap_or(&qualifier);
+            let target_table = aliases
+                .get(&q_lower)
+                .map(String::as_str)
+                .unwrap_or(&qualifier);
             for t in &schema.tables {
                 if t.name.eq_ignore_ascii_case(target_table) {
                     for col in &t.columns {
@@ -354,10 +357,8 @@ pub fn rank_candidates(
             }
         }
         CompletionContext::ColumnInScope => {
-            let scoped_tables: HashSet<String> = aliases
-                .values()
-                .map(|t| t.to_ascii_lowercase())
-                .collect();
+            let scoped_tables: HashSet<String> =
+                aliases.values().map(|t| t.to_ascii_lowercase()).collect();
             // Columns of tables in FROM/JOIN first.
             for t in &schema.tables {
                 if scoped_tables.is_empty() || scoped_tables.contains(&t.name.to_ascii_lowercase())
