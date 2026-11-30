@@ -71,11 +71,7 @@ fn extract_json_path<'a>(root: &'a Value, path: &str) -> Option<&'a Value> {
 
 /// Run `st.post_script` against the received `status` and `body`.
 /// Returns `Err(assertion_failure)` if an `assert` directive fails.
-pub(crate) fn run_post_script(
-    script: &str,
-    status: u16,
-    body: &mut String,
-) -> Result<(), String> {
+pub(crate) fn run_post_script(script: &str, status: u16, body: &mut String) -> Result<(), String> {
     for raw_line in script.lines() {
         let line = raw_line.trim();
         if line.is_empty() || line.starts_with('#') || line.starts_with("//") {
@@ -92,7 +88,9 @@ pub(crate) fn run_post_script(
         } else if let Some(expected) = line.strip_prefix("assert status == ") {
             if let Ok(code) = expected.trim().parse::<u16>() {
                 if status != code {
-                    return Err(format!("assertion failed: expected status {code}, got {status}"));
+                    return Err(format!(
+                        "assertion failed: expected status {code}, got {status}"
+                    ));
                 }
             }
         } else if let Some(needle) = line.strip_prefix("assert contains ") {
