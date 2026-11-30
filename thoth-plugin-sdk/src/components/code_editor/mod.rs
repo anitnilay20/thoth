@@ -253,7 +253,9 @@ impl CodeEditor {
                         "await", "lambda", "pass", "break", "continue", "raise", "True", "False",
                         "None", "and", "or", "not", "is",
                     ])
-                    .with_types(["int", "str", "float", "bool", "list", "dict", "set", "tuple"]),
+                    .with_types([
+                        "int", "str", "float", "bool", "list", "dict", "set", "tuple",
+                    ]),
                 Some("typescript") | Some("ts") | Some("javascript") | Some("js") => {
                     Syntax::new("typescript")
                         .with_comment("//")
@@ -301,9 +303,30 @@ impl CodeEditor {
                     .with_comment("//")
                     .with_comment_multiline(["/*", "*/"])
                     .with_keywords([
-                        "package", "import", "func", "return", "if", "else", "for", "range",
-                        "switch", "case", "default", "type", "struct", "interface", "map", "chan",
-                        "go", "defer", "select", "var", "const", "true", "false", "nil",
+                        "package",
+                        "import",
+                        "func",
+                        "return",
+                        "if",
+                        "else",
+                        "for",
+                        "range",
+                        "switch",
+                        "case",
+                        "default",
+                        "type",
+                        "struct",
+                        "interface",
+                        "map",
+                        "chan",
+                        "go",
+                        "defer",
+                        "select",
+                        "var",
+                        "const",
+                        "true",
+                        "false",
+                        "nil",
                     ])
                     .with_types(["string", "int", "int64", "bool", "error", "byte"]),
                 Some("yaml") | Some("yml") => Syntax::new("yaml")
@@ -312,7 +335,9 @@ impl CodeEditor {
                 Some("toml") => Syntax::new("toml")
                     .with_comment("#")
                     .with_keywords(["true", "false"]),
-                Some("xml") | Some("html") => Syntax::new("xml").with_comment_multiline(["<!--", "-->"]),
+                Some("xml") | Some("html") => {
+                    Syntax::new("xml").with_comment_multiline(["<!--", "-->"])
+                }
                 Some("css") => Syntax::new("css").with_comment_multiline(["/*", "*/"]),
                 Some("c") | Some("cpp") => Syntax::new("c")
                     .with_comment("//")
