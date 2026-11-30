@@ -17,9 +17,9 @@ use crate::{
 use serde_json::Value;
 use thoth_plugin_sdk::components::{
     Align, Badge, BgColor, Button, ButtonColor, ButtonSize, ButtonType, Code, CodeEditor,
-    Collapsible, Column, DataRow, DataRowIcon, IconButton, Input, JsonTree, KeyValueList,
-    KvEntry, List, ListItem, ListItemAction, ListItemBadge, Modal, Radio, Row, Scroll, Select,
-    SelectOption, Separator, Size, Spacer, Spinner, Split, TabAction, TableView, Tabs, Typography,
+    Collapsible, Column, DataRow, DataRowIcon, IconButton, Input, JsonTree, KeyValueList, KvEntry,
+    List, ListItem, ListItemAction, ListItemBadge, Modal, Radio, Row, Scroll, Select, SelectOption,
+    Separator, Size, Spacer, Spinner, Split, TabAction, TableView, Tabs, Typography,
     TypographyVariant,
 };
 use thoth_plugin_sdk::render_node::RenderNode;
@@ -292,7 +292,12 @@ pub fn build_sidebar(st: &State) -> RenderNode {
                         .build(),
                 ),
                 RenderNode::Separator(Separator::plain()),
-                RenderNode::Column(Column::builder().gap(2.0).children(collection_nodes).build()),
+                RenderNode::Column(
+                    Column::builder()
+                        .gap(2.0)
+                        .children(collection_nodes)
+                        .build(),
+                ),
                 RenderNode::Separator(Separator::plain()),
                 RenderNode::Collapsible(
                     Collapsible::builder()
@@ -953,12 +958,7 @@ fn build_response_panel(st: &State, resp: &ResponseState) -> RenderNode {
                             ])
                             .build(),
                     ),
-                    RenderNode::Code(
-                        Code::builder()
-                            .value(diff_text)
-                            .language("diff")
-                            .build(),
-                    ),
+                    RenderNode::Code(Code::builder().value(diff_text).language("diff").build()),
                 ])
                 .build(),
         )
