@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use opendal::{Operator, services};
 use serde::{Deserialize, Serialize};
-pub use tempfile::NamedTempFile;
 use tempfile::Builder;
+pub use tempfile::NamedTempFile;
 
 use crate::error::{Result, ThothError};
 use crate::plugin::wasm_data_source::secret_store;
@@ -392,6 +392,9 @@ mod tests {
         assert_eq!(progress.downloaded(), payload.len() as u64);
         assert_eq!(progress.total(), payload.len() as u64);
         assert_eq!(std::fs::read(temp.path()).unwrap(), payload);
-        assert_eq!(temp.path().extension().and_then(|e| e.to_str()), Some("json"));
+        assert_eq!(
+            temp.path().extension().and_then(|e| e.to_str()),
+            Some("json")
+        );
     }
 }

@@ -10,8 +10,7 @@ use thoth_core::storage::{
     stream_to_temp_file,
 };
 use thoth_plugin_sdk::components::{
-    Button, ButtonColor, ButtonType, Input, Modal, Progress, Spinner, Typography,
-    TypographyVariant,
+    Button, ButtonColor, ButtonType, Input, Modal, Progress, Spinner, Typography, TypographyVariant,
 };
 
 struct ActiveDownload {
@@ -29,13 +28,7 @@ pub struct RemoteOpenModal {
     download: Option<ActiveDownload>,
 }
 
-fn text_field(
-    ui: &mut egui::Ui,
-    id: &str,
-    value: &mut String,
-    placeholder: &str,
-    password: bool,
-) {
+fn text_field(ui: &mut egui::Ui, id: &str, value: &mut String, placeholder: &str, password: bool) {
     let mut input = Input::builder()
         .id(id)
         .value(value.clone())
