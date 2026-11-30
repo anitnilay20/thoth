@@ -190,3 +190,43 @@ impl ConsentManager {
             })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plugin::HostPermission;
+
+    #[test]
+    fn push_capability_consent_builds_and_resolves_request() {
+        let _ = crate::CONSENT_MANAGER.set(std::sync::Mutex::new(ConsentManager::new()));
+        let allowed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let denied = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let a2 = Arc::clone(&allowed);
+        let d2 = Arc::clone(&denied);
+
+        ConsentManager::push_capability_consent(
+            "com.example.test",
+            "Test Plugin",
+            &[HostPermission::Network, HostPermission::SecureStorage],
+            Arc::new(move |remember| a2.store(remember, Ordering::SeqCst)),
+            Arc::new(move |_| d2.store(true, Ordering::SeqCst)),
+        );
+
+        let (req, on_allow, on_deny) = ConsentManager::take_first().expect("consent queued");
+        assert_eq!(req.plugin_id.as_deref(), Some("com.example.test"));
+        assert_eq!(req.permissions.len(), 2);
+        assert!(!req.permissions[0].sensitive);
+        assert!(req.permissions[1].sensitive);
+        assert_eq!(
+            req.grant_capabilities,
+            vec![HostPermission::Network, HostPermission::SecureStorage]
+        );
+
+        on_allow(true);
+        assert!(allowed.load(Ordering::SeqCst));
+        on_deny(false);
+        assert!(denied.load(Ordering::SeqCst));
+
+        ConsentManager::resolve(&req.id);
+    }
+}

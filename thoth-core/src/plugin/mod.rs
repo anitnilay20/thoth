@@ -376,3 +376,42 @@ impl Display for Capability {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_permission_metadata_and_toml_roundtrip() {
+        let all = [
+            HostPermission::Network,
+            HostPermission::Tcp,
+            HostPermission::Filesystem,
+            HostPermission::SecureStorage,
+            HostPermission::Tabs,
+            HostPermission::DatasetRead,
+        ];
+        for perm in all {
+            assert!(!perm.label().is_empty());
+            assert!(!perm.icon().is_empty());
+            assert!(!perm.to_string().is_empty());
+        }
+        assert!(!HostPermission::Network.is_sensitive());
+        assert!(!HostPermission::Tabs.is_sensitive());
+        assert!(HostPermission::Tcp.is_sensitive());
+        assert!(HostPermission::Filesystem.is_sensitive());
+        assert!(HostPermission::SecureStorage.is_sensitive());
+        assert!(HostPermission::DatasetRead.is_sensitive());
+
+        #[derive(serde::Deserialize)]
+        struct Manifest {
+            #[serde(default)]
+            permissions: Vec<HostPermission>,
+        }
+        let parsed: Manifest = toml::from_str(
+            r#"permissions = ["network", "tcp", "filesystem", "secure-storage", "tabs", "dataset-read"]"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.permissions, all);
+    }
+}

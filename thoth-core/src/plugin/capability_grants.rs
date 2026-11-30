@@ -97,7 +97,9 @@ mod tests {
 
         grant(id, &[HostPermission::Network, HostPermission::Tabs]);
         assert!(is_allowed(id, HostPermission::Network));
+        assert!(check(id, HostPermission::Network).is_ok());
         assert!(is_allowed(id, HostPermission::Tabs));
+        assert!(check(id, HostPermission::Tabs).is_ok());
         assert!(!is_allowed(id, HostPermission::Tcp));
         assert!(check(id, HostPermission::Tcp).is_err());
 
