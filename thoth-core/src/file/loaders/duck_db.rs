@@ -1428,7 +1428,10 @@ mod tests {
 
     #[test]
     fn yaml_xml_and_toml_open_through_duckdb() {
-        let yaml = fixture(".yaml", b"- name: ada\n  age: 36\n- name: linus\n  age: 54\n");
+        let yaml = fixture(
+            ".yaml",
+            b"- name: ada\n  age: 36\n- name: linus\n  age: 54\n",
+        );
         let db_yaml = DuckdbConnection::new().unwrap();
         db_yaml
             .open(&yaml.path().to_string_lossy(), "yaml_tbl")
@@ -1445,7 +1448,10 @@ mod tests {
             .unwrap();
         assert_eq!(db_xml.len().unwrap(), 1);
 
-        let toml = fixture(".toml", b"[package]\nname = \"thoth\"\nversion = \"0.5.0\"\n");
+        let toml = fixture(
+            ".toml",
+            b"[package]\nname = \"thoth\"\nversion = \"0.5.0\"\n",
+        );
         let db_toml = DuckdbConnection::new().unwrap();
         db_toml
             .open(&toml.path().to_string_lossy(), "toml_tbl")
