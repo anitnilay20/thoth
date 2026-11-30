@@ -254,7 +254,11 @@ impl Default for SettingsDialog {
 /// `SettingsDialog::render` immediately observes `viewport_closed` and stops
 /// keeping the child viewport alive (without waiting for a mouse/drag event on
 /// the parent window, especially on Windows).
-fn close_settings_viewport(ctx: &egui::Context, viewport_closed: &Mutex<bool>, send_close_cmd: bool) {
+fn close_settings_viewport(
+    ctx: &egui::Context,
+    viewport_closed: &Mutex<bool>,
+    send_close_cmd: bool,
+) {
     if let Ok(mut closed) = viewport_closed.lock() {
         *closed = true;
     }
