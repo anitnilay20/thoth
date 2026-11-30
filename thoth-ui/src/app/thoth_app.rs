@@ -791,7 +791,8 @@ impl ThothApp {
             .get_all_plugins()
             .into_iter()
             .filter(|p| {
-                p.capabilities.contains(&crate::plugin::Capability::DataSource)
+                p.capabilities
+                    .contains(&crate::plugin::Capability::DataSource)
                     || p.capabilities
                         .contains(&crate::plugin::Capability::NewUIComponent)
             })

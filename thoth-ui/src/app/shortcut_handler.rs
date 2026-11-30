@@ -361,7 +361,9 @@ impl ShortcutHandler {
         if allow_plugin_switch {
             for (idx, key) in DIGIT_KEYS.iter().enumerate() {
                 let kc = egui::KeyboardShortcut::new(plugin_modifiers, *key);
-                if has_exact_key_event(ctx, kc) && ctx.input_mut(|i| i.consume_key(plugin_modifiers, *key)) {
+                if has_exact_key_event(ctx, kc)
+                    && ctx.input_mut(|i| i.consume_key(plugin_modifiers, *key))
+                {
                     actions.push(ShortcutAction::SwitchToPlugin(idx));
                     break;
                 }
@@ -410,9 +412,7 @@ impl ShortcutHandler {
                 continue;
             };
             let kc = parsed.to_keyboard_shortcut();
-            let conflicts = reserved
-                .iter()
-                .any(|r| r.to_keyboard_shortcut() == kc);
+            let conflicts = reserved.iter().any(|r| r.to_keyboard_shortcut() == kc);
             if conflicts {
                 continue;
             }
@@ -756,11 +756,7 @@ mod tests {
     fn switch_to_plugin_beats_switch_to_tab() {
         let sc = KeyboardShortcuts::default();
         let mods = sc.switch_to_plugin.to_keyboard_shortcut().modifiers;
-        let actions = actions_for_events(
-            &sc,
-            mods,
-            vec![key_event(egui::Key::Num2, mods, false)],
-        );
+        let actions = actions_for_events(&sc, mods, vec![key_event(egui::Key::Num2, mods, false)]);
         assert_eq!(actions, vec![ShortcutAction::SwitchToPlugin(1)]);
     }
 
