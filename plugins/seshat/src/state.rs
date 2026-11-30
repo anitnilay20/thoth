@@ -357,7 +357,10 @@ pub(crate) static STATE: PluginState<State> = PluginState::new();
 /// card grid in the connection dialog. The group index is embedded in each
 /// list's widget id (`engine-list-<i>`) so clicks route back to the right engine.
 pub(crate) const ENGINE_GROUPS: [(&str, &[Engine]); 3] = [
-    ("SQL Databases", &[Engine::Postgres, Engine::Mysql, Engine::Clickhouse]),
+    (
+        "SQL Databases",
+        &[Engine::Postgres, Engine::Mysql, Engine::Clickhouse],
+    ),
     ("Search", &[Engine::Elasticsearch]),
     ("Key-Value", &[Engine::Redis]),
 ];

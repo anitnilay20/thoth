@@ -4,8 +4,7 @@ use serde_json::Value;
 
 use crate::bindings::thoth::plugin::tcp_client;
 use crate::db::{
-    Column, ColumnInfo, ConnectionDefaults, DbAdapter, Profile, QueryResult, TableDetail,
-    TableInfo,
+    Column, ColumnInfo, ConnectionDefaults, DbAdapter, Profile, QueryResult, TableDetail, TableInfo,
 };
 
 pub(crate) struct Redis;

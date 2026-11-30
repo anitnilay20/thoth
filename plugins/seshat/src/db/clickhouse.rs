@@ -4,8 +4,8 @@ use serde_json::Value;
 
 use crate::bindings::thoth::plugin::http_client::{self, HttpRequest};
 use crate::db::{
-    Column, ColumnInfo, ConnectionDefaults, DbAdapter, Profile, QueryResult, TableDetail,
-    TableInfo, human_size, int_at, str_at,
+    human_size, int_at, str_at, Column, ColumnInfo, ConnectionDefaults, DbAdapter, Profile,
+    QueryResult, TableDetail, TableInfo,
 };
 
 pub(crate) struct ClickHouse;
@@ -38,7 +38,10 @@ fn post_sql(p: &Profile, sql: &str) -> Result<String, String> {
         sql.to_string()
     };
 
-    let mut headers = vec![("Content-Type".to_string(), "text/plain; charset=utf-8".to_string())];
+    let mut headers = vec![(
+        "Content-Type".to_string(),
+        "text/plain; charset=utf-8".to_string(),
+    )];
     if !p.user.is_empty() {
         headers.push(("X-ClickHouse-User".to_string(), p.user.clone()));
     }
@@ -95,11 +98,7 @@ pub(crate) fn parse_json_compact(raw: &str) -> Result<QueryResult, String> {
     let rows = val
         .get("data")
         .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|r| r.as_array().cloned())
-                .collect()
-        })
+        .map(|arr| arr.iter().filter_map(|r| r.as_array().cloned()).collect())
         .unwrap_or_default();
     Ok(QueryResult {
         columns,
@@ -242,10 +241,9 @@ impl DbAdapter for ClickHouse {
             quote_lit(table)
         );
         let (row_estimate, size) = match self.run_query(p, &stats_sql) {
-            Ok(res) if !res.rows.is_empty() => (
-                int_at(&res.rows[0], 0),
-                human_size(int_at(&res.rows[0], 1)),
-            ),
+            Ok(res) if !res.rows.is_empty() => {
+                (int_at(&res.rows[0], 0), human_size(int_at(&res.rows[0], 1)))
+            }
             _ => (0, String::new()),
         };
         Ok(TableDetail {
