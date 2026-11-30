@@ -42,7 +42,10 @@ pub fn config_root() -> Option<PathBuf> {
 /// The root an override value or portable directory resolves to, with the
 /// environment and executable path factored out so the rules can be tested
 /// without writing a process-global variable that every other test reads.
-fn resolve_root(override_dir: Option<std::ffi::OsString>, exe_dir: Option<&Path>) -> Option<PathBuf> {
+fn resolve_root(
+    override_dir: Option<std::ffi::OsString>,
+    exe_dir: Option<&Path>,
+) -> Option<PathBuf> {
     if let Some(dir) = override_dir.filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(dir));
     }
@@ -114,7 +117,10 @@ mod tests {
 
         assert_eq!(resolve_root(None, Some(tmp.path())), Some(portable.clone()));
         // Empty env override still selects portable mode.
-        assert_eq!(resolve_root(Some("".into()), Some(tmp.path())), Some(portable));
+        assert_eq!(
+            resolve_root(Some("".into()), Some(tmp.path())),
+            Some(portable)
+        );
     }
 
     #[test]
