@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 /// Per-field statistical summary.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -85,25 +85,21 @@ pub fn analyze_records(records: &[Value]) -> JsonInsightsReport {
             });
         }
 
-        if let Some(mean) = mean_num {
-            if a.numbers.len() >= 4 {
-                let var = a
-                    .numbers
-                    .iter()
-                    .map(|x| (x - mean).powi(2))
-                    .sum::<f64>()
-                    / a.numbers.len() as f64;
-                let std = var.sqrt();
-                if std > 0.0 {
-                    for &x in &a.numbers {
-                        if (x - mean).abs() / std > 3.0 {
-                            anomalies.push(Anomaly {
-                                field: path.clone(),
-                                kind: "numeric_outlier".to_string(),
-                                detail: format!("Value {x} is >3σ from mean {mean:.2}"),
-                            });
-                            break;
-                        }
+        if let Some(mean) = mean_num
+            && a.numbers.len() >= 4
+        {
+            let var =
+                a.numbers.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / a.numbers.len() as f64;
+            let std = var.sqrt();
+            if std > 0.0 {
+                for &x in &a.numbers {
+                    if (x - mean).abs() / std > 3.0 {
+                        anomalies.push(Anomaly {
+                            field: path.clone(),
+                            kind: "numeric_outlier".to_string(),
+                            detail: format!("Value {x} is >3σ from mean {mean:.2}"),
+                        });
+                        break;
                     }
                 }
             }
@@ -201,7 +197,9 @@ pub fn infer_json_schema(records: &[Value]) -> Value {
     let mut required = Vec::new();
     let total = records.len();
     for (k, types) in field_types {
-        if total > 0 && field_counts.get(&k).copied().unwrap_or(0) == total && !types.contains("null")
+        if total > 0
+            && field_counts.get(&k).copied().unwrap_or(0) == total
+            && !types.contains("null")
         {
             required.push(Value::String(k.clone()));
         }
@@ -236,10 +234,9 @@ pub fn nl_to_sql(table: &str, question: &str, known_columns: &[String]) -> Strin
     for (i, w) in words.iter().enumerate() {
         if (w.eq_ignore_ascii_case("top") || w.eq_ignore_ascii_case("limit"))
             && i + 1 < words.len()
+            && let Ok(n) = words[i + 1].parse::<usize>()
         {
-            if let Ok(n) = words[i + 1].parse::<usize>() {
-                limit = n;
-            }
+            limit = n;
         }
     }
 
@@ -262,7 +259,11 @@ pub fn nl_to_sql(table: &str, question: &str, known_columns: &[String]) -> Strin
                 .iter()
                 .find(|c| {
                     let cl = c.to_lowercase();
-                    cl == "state" || cl == "city" || cl == "country" || cl == "region" || cl == "location"
+                    cl == "state"
+                        || cl == "city"
+                        || cl == "country"
+                        || cl == "region"
+                        || cl == "location"
                 })
                 .map(|s| s.as_str());
             if let Some(col) = loc_col {
@@ -285,28 +286,34 @@ pub fn nl_to_sql(table: &str, question: &str, known_columns: &[String]) -> Strin
 fn extract_where_clause(q: &str, known_columns: &[String]) -> Option<String> {
     let tokens: Vec<&str> = q.split_whitespace().collect();
     for i in 0..tokens.len() {
-        let col = known_columns
-            .iter()
-            .find(|c| c.eq_ignore_ascii_case(tokens[i].trim_matches(|ch: char| !ch.is_alphanumeric() && ch != '_')));
-        if let Some(col_name) = col {
-            if i + 2 < tokens.len() {
-                let op = match tokens[i + 1].to_lowercase().as_str() {
-                    "=" | "is" | "equals" => Some("="),
-                    ">" | "above" | "greater" => Some(">"),
-                    "<" | "below" | "less" => Some("<"),
-                    ">=" => Some(">="),
-                    "<=" => Some("<="),
-                    _ => None,
+        let col = known_columns.iter().find(|c| {
+            c.eq_ignore_ascii_case(
+                tokens[i].trim_matches(|ch: char| !ch.is_alphanumeric() && ch != '_'),
+            )
+        });
+        if let Some(col_name) = col
+            && i + 2 < tokens.len()
+        {
+            let op = match tokens[i + 1].to_lowercase().as_str() {
+                "=" | "is" | "equals" => Some("="),
+                ">" | "above" | "greater" => Some(">"),
+                "<" | "below" | "less" => Some("<"),
+                ">=" => Some(">="),
+                "<=" => Some("<="),
+                _ => None,
+            };
+            if let Some(sql_op) = op {
+                let raw_val =
+                    tokens[i + 2].trim_matches(|c: char| c == '\'' || c == '"' || c == ',');
+                let rhs = if raw_val.parse::<f64>().is_ok() {
+                    raw_val.to_string()
+                } else {
+                    format!("'{}'", raw_val.replace('\'', "''"))
                 };
-                if let Some(sql_op) = op {
-                    let raw_val = tokens[i + 2].trim_matches(|c: char| c == '\'' || c == '"' || c == ',');
-                    let rhs = if raw_val.parse::<f64>().is_ok() {
-                        raw_val.to_string()
-                    } else {
-                        format!("'{}'", raw_val.replace('\'', "''"))
-                    };
-                    return Some(format!("\"{}\" {sql_op} {rhs}", col_name.replace('"', "\"\"")));
-                }
+                return Some(format!(
+                    "\"{}\" {sql_op} {rhs}",
+                    col_name.replace('"', "\"\"")
+                ));
             }
         }
     }
@@ -327,23 +334,33 @@ mod tests {
         let report = analyze_records(&records);
         assert_eq!(report.record_count, 16);
         assert_eq!(report.schema["type"], json!("object"));
-        assert!(report
-            .relationships
-            .iter()
-            .any(|r| r.field == "user_id" && r.target_entity == "user"));
-        assert!(report
-            .anomalies
-            .iter()
-            .any(|a| a.field == "amount" && a.kind == "numeric_outlier"));
+        assert!(
+            report
+                .relationships
+                .iter()
+                .any(|r| r.field == "user_id" && r.target_entity == "user")
+        );
+        assert!(
+            report
+                .anomalies
+                .iter()
+                .any(|a| a.field == "amount" && a.kind == "numeric_outlier")
+        );
     }
 
     #[test]
     fn translates_natural_language_to_sql() {
         let cols = vec!["name".to_string(), "state".to_string(), "total".to_string()];
         let sql1 = nl_to_sql("users", "show me all users from California", &cols);
-        assert_eq!(sql1, r#"SELECT * FROM "users" WHERE "state" = 'California' LIMIT 100"#);
+        assert_eq!(
+            sql1,
+            r#"SELECT * FROM "users" WHERE "state" = 'California' LIMIT 100"#
+        );
 
         let sql2 = nl_to_sql("orders", "count orders where total > 100", &cols);
-        assert_eq!(sql2, r#"SELECT COUNT(*) AS count FROM "orders" WHERE "total" > 100"#);
+        assert_eq!(
+            sql2,
+            r#"SELECT COUNT(*) AS count FROM "orders" WHERE "total" > 100"#
+        );
     }
 }
