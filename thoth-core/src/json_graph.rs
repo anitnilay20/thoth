@@ -58,88 +58,86 @@ pub struct JsonGraph {
 
 impl JsonGraph {
     /// Build a graph from `value`, capping traversal at `max_depth` and `max_nodes`.
-    pub fn from_value(value: &Value, max_depth: usize, max_nodes: usize, layout: GraphLayout) -> Self {
-        let mut nodes = Vec::new();
-        let mut edges = Vec::new();
-        let mut truncated = false;
-
-        fn visit(
-            val: &Value,
-            key: String,
-            parent: Option<usize>,
-            depth: usize,
+    pub fn from_value(
+        value: &Value,
+        max_depth: usize,
+        max_nodes: usize,
+        layout: GraphLayout,
+    ) -> Self {
+        struct GraphBuilder {
             max_depth: usize,
             max_nodes: usize,
-            nodes: &mut Vec<GraphNode>,
-            edges: &mut Vec<GraphEdge>,
-            truncated: &mut bool,
-        ) {
-            if nodes.len() >= max_nodes {
-                *truncated = true;
-                return;
-            }
-            let id = nodes.len();
-            let (kind, summary) = summarize(val);
-            nodes.push(GraphNode {
-                id,
-                parent,
-                key,
-                summary,
-                kind,
-                depth,
-                x: 0.0,
-                y: 0.0,
-            });
-            if let Some(p) = parent {
-                edges.push(GraphEdge { from: p, to: id });
-            }
-            if depth >= max_depth {
-                if matches!(val, Value::Object(m) if !m.is_empty())
-                    || matches!(val, Value::Array(a) if !a.is_empty())
-                {
-                    *truncated = true;
+            nodes: Vec<GraphNode>,
+            edges: Vec<GraphEdge>,
+            truncated: bool,
+        }
+
+        impl GraphBuilder {
+            fn visit(&mut self, val: &Value, key: String, parent: Option<usize>, depth: usize) {
+                if self.nodes.len() >= self.max_nodes {
+                    self.truncated = true;
+                    return;
                 }
-                return;
-            }
-            match val {
-                Value::Object(map) => {
-                    for (k, v) in map {
-                        if nodes.len() >= max_nodes {
-                            *truncated = true;
-                            break;
-                        }
-                        visit(v, k.clone(), Some(id), depth + 1, max_depth, max_nodes, nodes, edges, truncated);
+                let id = self.nodes.len();
+                let (kind, summary) = summarize(val);
+                self.nodes.push(GraphNode {
+                    id,
+                    parent,
+                    key,
+                    summary,
+                    kind,
+                    depth,
+                    x: 0.0,
+                    y: 0.0,
+                });
+                if let Some(p) = parent {
+                    self.edges.push(GraphEdge { from: p, to: id });
+                }
+                if depth >= self.max_depth {
+                    if matches!(val, Value::Object(m) if !m.is_empty())
+                        || matches!(val, Value::Array(a) if !a.is_empty())
+                    {
+                        self.truncated = true;
                     }
+                    return;
                 }
-                Value::Array(arr) => {
-                    for (idx, v) in arr.iter().enumerate() {
-                        if nodes.len() >= max_nodes {
-                            *truncated = true;
-                            break;
+                match val {
+                    Value::Object(map) => {
+                        for (k, v) in map {
+                            if self.nodes.len() >= self.max_nodes {
+                                self.truncated = true;
+                                break;
+                            }
+                            self.visit(v, k.clone(), Some(id), depth + 1);
                         }
-                        visit(v, format!("[{idx}]"), Some(id), depth + 1, max_depth, max_nodes, nodes, edges, truncated);
                     }
+                    Value::Array(arr) => {
+                        for (idx, v) in arr.iter().enumerate() {
+                            if self.nodes.len() >= self.max_nodes {
+                                self.truncated = true;
+                                break;
+                            }
+                            self.visit(v, format!("[{idx}]"), Some(id), depth + 1);
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
         }
 
-        visit(
-            value,
-            "root".to_string(),
-            None,
-            0,
+        let mut builder = GraphBuilder {
             max_depth,
-            max_nodes.max(1),
-            &mut nodes,
-            &mut edges,
-            &mut truncated,
-        );
+            max_nodes: max_nodes.max(1),
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            truncated: false,
+        };
+        builder.visit(value, "root".to_string(), None, 0);
 
         let mut graph = Self {
-            nodes,
-            edges,
-            truncated,
+            nodes: builder.nodes,
+            edges: builder.edges,
+            truncated: builder.truncated,
         };
         graph.apply_layout(layout);
         graph
@@ -190,9 +188,21 @@ impl JsonGraph {
         }
         let pad = 100.0f32;
         let min_x = self.nodes.iter().map(|n| n.x).fold(f32::INFINITY, f32::min) - pad;
-        let max_x = self.nodes.iter().map(|n| n.x).fold(f32::NEG_INFINITY, f32::max) + pad + 140.0;
+        let max_x = self
+            .nodes
+            .iter()
+            .map(|n| n.x)
+            .fold(f32::NEG_INFINITY, f32::max)
+            + pad
+            + 140.0;
         let min_y = self.nodes.iter().map(|n| n.y).fold(f32::INFINITY, f32::min) - pad;
-        let max_y = self.nodes.iter().map(|n| n.y).fold(f32::NEG_INFINITY, f32::max) + pad + 40.0;
+        let max_y = self
+            .nodes
+            .iter()
+            .map(|n| n.y)
+            .fold(f32::NEG_INFINITY, f32::max)
+            + pad
+            + 40.0;
         let w = (max_x - min_x).max(240.0);
         let h = (max_y - min_y).max(160.0);
 

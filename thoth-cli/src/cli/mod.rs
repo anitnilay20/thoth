@@ -160,7 +160,11 @@ fn command(schemas: &[CliSchema]) -> Command {
         .subcommand(
             Command::new("graph")
                 .about("Export a JSON file as an SVG, Mermaid flowchart, or node-graph JSON")
-                .arg(Arg::new("file").required(true).help("Path to the JSON file"))
+                .arg(
+                    Arg::new("file")
+                        .required(true)
+                        .help("Path to the JSON file"),
+                )
                 .arg(
                     Arg::new("layout")
                         .long("layout")
