@@ -79,7 +79,10 @@ impl DbAdapter for BigQuery {
 
     fn list_schemas(&self, p: &Profile) -> Result<Vec<String>, String> {
         let proj = project_id(p)?;
-        let path = format!("/bigquery/v2/projects/{}/datasets?maxResults=500", enc(proj));
+        let path = format!(
+            "/bigquery/v2/projects/{}/datasets?maxResults=500",
+            enc(proj)
+        );
         let v = request(p, "GET", &path, None)?;
         let mut out: Vec<String> = v
             .get("datasets")
@@ -194,10 +197,7 @@ impl DbAdapter for BigQuery {
                     .and_then(Value::as_str)
                     .unwrap_or("STRING")
                     .to_string();
-                let mode = f
-                    .get("mode")
-                    .and_then(Value::as_str)
-                    .unwrap_or("NULLABLE");
+                let mode = f.get("mode").and_then(Value::as_str).unwrap_or("NULLABLE");
                 let nullable = mode != "REQUIRED";
                 let default = f
                     .get("defaultValueExpression")
@@ -255,7 +255,11 @@ impl DbAdapter for BigQuery {
 
         // Poll jobs.getQueryResults if the query didn't complete within timeoutMs.
         for _ in 0..30 {
-            if resp.get("jobComplete").and_then(Value::as_bool).unwrap_or(true) {
+            if resp
+                .get("jobComplete")
+                .and_then(Value::as_bool)
+                .unwrap_or(true)
+            {
                 break;
             }
             let Some(job_id) = resp
@@ -339,11 +343,7 @@ pub fn parse_query_response(v: &Value) -> Result<QueryResult, String> {
         .and_then(Value::as_str)
         .map(|s| format!("DML {s}"));
 
-    Ok(QueryResult {
-        columns,
-        rows,
-        tag,
-    })
+    Ok(QueryResult { columns, rows, tag })
 }
 
 fn coerce_bq_value(val: Value, ty: &str) -> Value {
@@ -398,7 +398,8 @@ fn request(p: &Profile, method: &str, path: &str, body: Option<Value>) -> Result
         body: body_bytes,
     };
 
-    let resp = http_client::fetch(&req).map_err(|e| format!("BigQuery HTTP error: {}", e.message))?;
+    let resp =
+        http_client::fetch(&req).map_err(|e| format!("BigQuery HTTP error: {}", e.message))?;
     let text = String::from_utf8_lossy(&resp.body).to_string();
     if !(200..300).contains(&resp.status) {
         let msg = serde_json::from_str::<Value>(&text)

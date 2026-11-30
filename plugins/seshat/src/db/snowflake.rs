@@ -345,11 +345,7 @@ pub fn parse_statement_response(v: &Value) -> Result<QueryResult, String> {
         .and_then(Value::as_u64)
         .map(|n| format!("ROWS {n}"));
 
-    Ok(QueryResult {
-        columns,
-        rows,
-        tag,
-    })
+    Ok(QueryResult { columns, rows, tag })
 }
 
 fn coerce_sf_value(val: Value, ty: &str) -> Value {
