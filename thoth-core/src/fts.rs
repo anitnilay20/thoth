@@ -55,9 +55,18 @@ pub struct FtsIndex {
 
 #[derive(Clone, Debug)]
 enum QueryClause {
-    Term { field: Option<String>, term: String },
-    Phrase { field: Option<String>, phrase: String },
-    NegatedTerm { field: Option<String>, term: String },
+    Term {
+        field: Option<String>,
+        term: String,
+    },
+    Phrase {
+        field: Option<String>,
+        phrase: String,
+    },
+    NegatedTerm {
+        field: Option<String>,
+        term: String,
+    },
 }
 
 impl FtsIndex {
@@ -112,13 +121,14 @@ impl FtsIndex {
     /// files never fail a read — they transparently rebuild from `path`.
     pub fn open_or_build(path: &Path) -> Result<Self, String> {
         let stamp = file_stamp(path).ok();
-        if let Some(ref st) = stamp {
-            if let Some(cached) = try_load_cache(path, st) {
-                return Ok(cached);
-            }
+        if let Some(ref st) = stamp
+            && let Some(cached) = try_load_cache(path, st)
+        {
+            return Ok(cached);
         }
 
-        let file = File::open(path).map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
+        let file =
+            File::open(path).map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
         let reader = BufReader::new(file);
         let mut lines = Vec::new();
         for (idx, line) in reader.lines().enumerate() {
@@ -286,10 +296,10 @@ fn parse_query(raw: &str) -> ParsedQuery {
                 phrase.push(c);
             }
             if !phrase.trim().is_empty() {
-                groups
-                    .last_mut()
-                    .unwrap()
-                    .push(QueryClause::Phrase { field: None, phrase });
+                groups.last_mut().unwrap().push(QueryClause::Phrase {
+                    field: None,
+                    phrase,
+                });
             }
             continue;
         }
@@ -368,19 +378,19 @@ fn tokenize_plain(text: &str) -> Vec<String> {
 fn extract_index_tokens(text: &str) -> Vec<String> {
     let mut out = tokenize_plain(text);
     // If the line is a JSON object, also emit `field:term` tokens for field-scoped queries.
-    if text.trim_start().starts_with('{') {
-        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(text) {
-            for (k, v) in map {
-                let field = k.to_ascii_lowercase();
-                let val_str = match v {
-                    Value::String(s) => s,
-                    Value::Number(n) => n.to_string(),
-                    Value::Bool(b) => b.to_string(),
-                    _ => continue,
-                };
-                for tok in tokenize_plain(&val_str) {
-                    out.push(format!("{field}:{tok}"));
-                }
+    if text.trim_start().starts_with('{')
+        && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(text)
+    {
+        for (k, v) in map {
+            let field = k.to_ascii_lowercase();
+            let val_str = match v {
+                Value::String(s) => s,
+                Value::Number(n) => n.to_string(),
+                Value::Bool(b) => b.to_string(),
+                _ => continue,
+            };
+            for tok in tokenize_plain(&val_str) {
+                out.push(format!("{field}:{tok}"));
             }
         }
     }
@@ -451,9 +461,15 @@ mod tests {
     #[test]
     fn bm25_ranks_relevant_lines_and_supports_phrases_and_fields() {
         let lines = vec![
-            (1, r#"{"host":"prod-1","msg":"connection refused on port 5432"}"#),
+            (
+                1,
+                r#"{"host":"prod-1","msg":"connection refused on port 5432"}"#,
+            ),
             (2, r#"{"host":"staging","msg":"connection reset by peer"}"#),
-            (3, r#"{"host":"prod-2","msg":"startup complete, connection pool ready"}"#),
+            (
+                3,
+                r#"{"host":"prod-2","msg":"startup complete, connection pool ready"}"#,
+            ),
         ];
         let idx = FtsIndex::from_lines(lines);
 
