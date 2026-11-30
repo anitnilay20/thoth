@@ -420,10 +420,12 @@ jobs:
             sha256 arm:   "${SHA_ARM}",
                    intel: "${SHA_X64}"
 
-            url "https://github.com/anitnilay20/thoth/releases/download/v#{version}/Thoth_#{version}_#{arch}.dmg"
+            url "https://github.com/anitnilay20/thoth/releases/download/${TAG}/Thoth_#{version}_#{arch}.dmg"
             name "Thoth"
             desc "Fast desktop workspace for exploring JSON, NDJSON, and structured data"
             homepage "https://github.com/anitnilay20/thoth"
+
+            auto_updates true
 
             app "Thoth.app"
 
