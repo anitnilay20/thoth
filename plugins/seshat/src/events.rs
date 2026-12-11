@@ -813,21 +813,38 @@ fn open_filter_match(st: &State, index: usize) {
     // open_table_data_named).
     let (target_db, sql) = match conn.engine {
         crate::db::Engine::Elasticsearch => (None, es_search_query(&m.name)),
-        crate::db::Engine::Mysql => {
+        crate::db::Engine::Redis => (None, format!("GET {}", m.name)),
+        crate::db::Engine::Mysql | crate::db::Engine::Clickhouse => {
             // MySQL: the schema is the database; qualify in the current connection.
             let db = m.database.clone().unwrap_or_else(|| m.schema.clone());
             let db = db.replace('`', "``");
             let table = m.name.replace('`', "``");
             (None, format!("SELECT * FROM `{db}`.`{table}`"))
         }
-        crate::db::Engine::Postgres | crate::db::Engine::DuckDB | crate::db::Engine::SQLite => {
-            // Postgres / DuckDB / SQLite: open a tab connected to the match's database.
+        crate::db::Engine::Postgres
+        | crate::db::Engine::Snowflake
+        | crate::db::Engine::DuckDB
+        | crate::db::Engine::SQLite => {
+            // Postgres / Snowflake / DuckDB / SQLite: open a tab connected to the match's database.
             let schema = m.schema.replace('"', "\"\"");
             let table = m.name.replace('"', "\"\"");
             (
                 m.database.clone(),
                 format!("SELECT * FROM \"{schema}\".\"{table}\""),
             )
+        }
+        crate::db::Engine::MongoDb => (
+            m.database.clone(),
+            format!(
+                r#"{{"collection": "{}", "filter": {{}}, "limit": 100}}"#,
+                m.name
+            ),
+        ),
+        crate::db::Engine::Kafka => (None, format!("CONSUME {}", m.name)),
+        crate::db::Engine::BigQuery => {
+            let schema = m.schema.replace('`', "");
+            let table = m.name.replace('`', "");
+            (None, format!("SELECT * FROM `{schema}`.`{table}`"))
         }
     };
     open_tab(
@@ -906,16 +923,24 @@ fn open_table_data_named(st: &State, schema: &str, table: &str) {
     // No LIMIT here — the run path caps rows and offers "Load more".
     let sql = match conn.engine {
         crate::db::Engine::Elasticsearch => es_search_query(table),
-        crate::db::Engine::Mysql => {
+        crate::db::Engine::Redis => format!("GET {table}"),
+        crate::db::Engine::Mysql | crate::db::Engine::Clickhouse | crate::db::Engine::BigQuery => {
             let schema = schema.replace('`', "``");
             let table = table.replace('`', "``");
             format!("SELECT * FROM `{schema}`.`{table}`")
         }
-        crate::db::Engine::Postgres | crate::db::Engine::DuckDB | crate::db::Engine::SQLite => {
+        crate::db::Engine::Postgres
+        | crate::db::Engine::Snowflake
+        | crate::db::Engine::DuckDB
+        | crate::db::Engine::SQLite => {
             let schema = schema.replace('"', "\"\"");
             let table = table.replace('"', "\"\"");
             format!("SELECT * FROM \"{schema}\".\"{table}\"")
         }
+        crate::db::Engine::MongoDb => {
+            format!(r#"{{"collection": "{table}", "filter": {{}}, "limit": 100}}"#)
+        }
+        crate::db::Engine::Kafka => format!("CONSUME {table}"),
     };
     open_tab(
         &conn.name,
