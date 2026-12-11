@@ -24,7 +24,10 @@ pub struct CliOutput {
 /// Return whether an argument selects a built-in or discovered CLI command.
 pub fn is_known_command(argument: &str, plugin_ids: &[String]) -> bool {
     argument.starts_with('-')
-        || matches!(argument, "plugins" | "completions" | "search" | "help")
+        || matches!(
+            argument,
+            "plugins" | "completions" | "search" | "graph" | "help"
+        )
         || plugin_ids.iter().any(|id| id == argument)
 }
 
@@ -57,6 +60,12 @@ enum Action {
         file: String,
         query: String,
         limit: usize,
+    },
+    GraphFile {
+        file: String,
+        layout: thoth_core::json_graph::GraphLayout,
+        format: String,
+        depth: usize,
     },
 }
 
@@ -107,6 +116,12 @@ where
             sql,
         } => convert_action(&files, &to, out_dir.as_deref(), sql.as_deref()),
         Action::SearchFile { file, query, limit } => search_file_action(&file, &query, limit),
+        Action::GraphFile {
+            file,
+            layout,
+            format,
+            depth,
+        } => graph_file_action(&file, layout, &format, depth),
     }
 }
 
@@ -182,6 +197,12 @@ where
             sql,
         } => convert_action(&files, &to, out_dir.as_deref(), sql.as_deref()),
         Action::SearchFile { file, query, limit } => search_file_action(&file, &query, limit),
+        Action::GraphFile {
+            file,
+            layout,
+            format,
+            depth,
+        } => graph_file_action(&file, layout, &format, depth),
     }
 }
 
@@ -202,6 +223,33 @@ fn command(schemas: &[CliSchema]) -> Command {
                 ),
         )
         .subcommand(file_viewer::command())
+        .subcommand(
+            Command::new("graph")
+                .about("Export a JSON file as an SVG, Mermaid flowchart, or node-graph JSON")
+                .arg(
+                    Arg::new("file")
+                        .required(true)
+                        .help("Path to the JSON file"),
+                )
+                .arg(
+                    Arg::new("layout")
+                        .long("layout")
+                        .default_value("tree")
+                        .value_parser(["tree", "mindmap"]),
+                )
+                .arg(
+                    Arg::new("format")
+                        .long("format")
+                        .default_value("svg")
+                        .value_parser(["svg", "mermaid", "json"]),
+                )
+                .arg(
+                    Arg::new("depth")
+                        .long("depth")
+                        .default_value("5")
+                        .value_parser(value_parser!(usize)),
+                ),
+        )
         .subcommand(
             Command::new("search")
                 .about("Full-text BM25 search over a local file")
@@ -310,6 +358,28 @@ where
                 .expect("shell is required by clap"),
         )),
         "query-file" => Ok(file_viewer::parse(matches)),
+        "graph" => {
+            let layout = match matches
+                .get_one::<String>("layout")
+                .map(String::as_str)
+                .unwrap_or("tree")
+            {
+                "mindmap" => thoth_core::json_graph::GraphLayout::MindMap,
+                _ => thoth_core::json_graph::GraphLayout::Tree,
+            };
+            Ok(Action::GraphFile {
+                file: matches
+                    .get_one::<String>("file")
+                    .expect("file is required")
+                    .clone(),
+                layout,
+                format: matches
+                    .get_one::<String>("format")
+                    .cloned()
+                    .unwrap_or_else(|| "svg".to_string()),
+                depth: *matches.get_one::<usize>("depth").unwrap_or(&5),
+            })
+        }
         "search" => Ok(Action::SearchFile {
             file: matches
                 .get_one::<String>("file")
@@ -405,6 +475,45 @@ fn search_file_action(file: &str, query: &str, limit: usize) -> CliOutput {
     CliOutput {
         exit_code: 0,
         stdout: table_output::print_json(&records),
+        stderr: String::new(),
+    }
+}
+
+fn graph_file_action(
+    file: &str,
+    layout: thoth_core::json_graph::GraphLayout,
+    format: &str,
+    depth: usize,
+) -> CliOutput {
+    let raw = match std::fs::read_to_string(file) {
+        Ok(s) => s,
+        Err(err) => {
+            return CliOutput {
+                exit_code: 1,
+                stdout: String::new(),
+                stderr: format!("Failed to read {file}: {err}\n"),
+            };
+        }
+    };
+    let val: Value = match serde_json::from_str(&raw) {
+        Ok(v) => v,
+        Err(err) => {
+            return CliOutput {
+                exit_code: 1,
+                stdout: String::new(),
+                stderr: format!("Invalid JSON in {file}: {err}\n"),
+            };
+        }
+    };
+    let graph = thoth_core::json_graph::JsonGraph::from_value(&val, depth, 250, layout);
+    let stdout = match format {
+        "mermaid" => graph.to_mermaid(),
+        "json" => serde_json::to_string_pretty(&graph).unwrap_or_default(),
+        _ => graph.to_svg(),
+    };
+    CliOutput {
+        exit_code: 0,
+        stdout: format!("{stdout}\n"),
         stderr: String::new(),
     }
 }

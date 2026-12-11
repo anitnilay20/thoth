@@ -19,6 +19,7 @@ pub mod error;
 pub mod file;
 pub mod fts;
 pub mod helpers;
+pub mod json_graph;
 pub mod mcp;
 pub mod notification;
 pub mod papyrus;
