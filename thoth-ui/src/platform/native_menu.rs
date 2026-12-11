@@ -9,6 +9,7 @@
 #[derive(Debug, Clone)]
 pub enum MenuAction {
     OpenFile,
+    OpenRemote,
     NewWindow,
     CloseTab,
     OpenSettings,
@@ -66,6 +67,15 @@ pub fn setup(
             true,
             Some(Accelerator::new(Some(CMD_OR_CTRL), Code::KeyO)),
         );
+        let open_remote_item = MenuItem::with_id(
+            "open_remote",
+            "Open Remote…",
+            true,
+            Some(Accelerator::new(
+                Some(CMD_OR_CTRL | muda::accelerator::Modifiers::SHIFT),
+                Code::KeyO,
+            )),
+        );
         let new_window_item = MenuItem::with_id(
             "new_window",
             "New Window",
@@ -80,6 +90,7 @@ pub fn setup(
         );
         let _ = file_menu.append_items(&[
             &open_item,
+            &open_remote_item,
             &new_window_item,
             &PredefinedMenuItem::separator(),
             &close_tab_item,
@@ -117,6 +128,7 @@ pub fn poll_events() -> Vec<MenuAction> {
         while let Ok(event) = MenuEvent::receiver().try_recv() {
             let action = match event.id().0.as_str() {
                 "open_file" => Some(MenuAction::OpenFile),
+                "open_remote" => Some(MenuAction::OpenRemote),
                 "new_window" => Some(MenuAction::NewWindow),
                 "close_tab" => Some(MenuAction::CloseTab),
                 "settings" => Some(MenuAction::OpenSettings),
