@@ -102,20 +102,33 @@ impl FileFormatViewer for PluginTableViewer {
         let num_rows = indices.len();
         let render_cache = &mut self.render_cache;
         let cache = &mut self.records;
+        let mut cell_events = Vec::new();
 
         // Standalone grid — it owns its container fill, edge and corners.
-        TableView::show_rows(
-            ui,
-            &headers,
-            num_rows,
-            None,
-            true,
-            &mut Vec::new(),
-            move |i| {
-                let idx = indices[i];
+        TableView::show_rows_indexed(ui, &headers, num_rows, None, true, &mut cell_events, |i| {
+            let idx = indices[i];
 
-                match display_mode {
-                    DisplayMode::Table => {
+            match display_mode {
+                DisplayMode::Table => {
+                    let cached = cache.get(&idx).cloned();
+                    let record = match cached {
+                        Some(v) => Some(v),
+                        None => loader.get_value(idx).ok().inspect(|v| {
+                            cache.put(idx, v.clone());
+                        }),
+                    };
+                    headers_for_closure
+                        .iter()
+                        .map(|h| match record.as_ref().and_then(|v| v.get(h)) {
+                            // Colour each cell by its JSON type, like the tree.
+                            Some(v) => RenderNode::json_cell(v),
+                            None => RenderNode::text(""),
+                        })
+                        .collect()
+                }
+
+                DisplayMode::Custom => {
+                    if let std::collections::hash_map::Entry::Vacant(e) = render_cache.entry(idx) {
                         let cached = cache.get(&idx).cloned();
                         let record = match cached {
                             Some(v) => Some(v),
@@ -123,51 +136,38 @@ impl FileFormatViewer for PluginTableViewer {
                                 cache.put(idx, v.clone());
                             }),
                         };
+                        if let Some(r) = record {
+                            let json = serde_json::to_string(&r).unwrap_or_default();
+                            if let Ok(node_json) = loader.render_record(&json) {
+                                e.insert(node_json);
+                            }
+                        }
+                    }
+
+                    if let Some(node_json) = render_cache.get(&idx) {
+                        match serde_json::from_str::<RenderNode>(node_json) {
+                            Ok(RenderNode::Row(row)) => row.children,
+                            Ok(other) => vec![other],
+                            Err(_) => vec![RenderNode::text("—")],
+                        }
+                    } else {
                         headers_for_closure
                             .iter()
-                            .map(|h| match record.as_ref().and_then(|v| v.get(h)) {
-                                // Colour each cell by its JSON type, like the tree.
-                                Some(v) => RenderNode::json_cell(v),
-                                None => RenderNode::text(""),
-                            })
+                            .map(|_| RenderNode::text("—"))
                             .collect()
                     }
-
-                    DisplayMode::Custom => {
-                        if let std::collections::hash_map::Entry::Vacant(e) =
-                            render_cache.entry(idx)
-                        {
-                            let cached = cache.get(&idx).cloned();
-                            let record = match cached {
-                                Some(v) => Some(v),
-                                None => loader.get_value(idx).ok().inspect(|v| {
-                                    cache.put(idx, v.clone());
-                                }),
-                            };
-                            if let Some(r) = record {
-                                let json = serde_json::to_string(&r).unwrap_or_default();
-                                if let Ok(node_json) = loader.render_record(&json) {
-                                    e.insert(node_json);
-                                }
-                            }
-                        }
-
-                        if let Some(node_json) = render_cache.get(&idx) {
-                            match serde_json::from_str::<RenderNode>(node_json) {
-                                Ok(RenderNode::Row(row)) => row.children,
-                                Ok(other) => vec![other],
-                                Err(_) => vec![RenderNode::text("—")],
-                            }
-                        } else {
-                            headers_for_closure
-                                .iter()
-                                .map(|_| RenderNode::text("—"))
-                                .collect()
-                        }
-                    }
                 }
-            },
-        );
+            }
+        });
+
+        for (vis_idx, ev) in cell_events {
+            if let Some(&record_idx) = self.visible_indices.get(vis_idx)
+                && let Ok(Some(updated_node_json)) =
+                    loader.handle_record_event(record_idx as u64, &ev.id, &ev.kind, &ev.value)
+            {
+                self.render_cache.insert(record_idx, updated_node_json);
+            }
+        }
 
         false
     }

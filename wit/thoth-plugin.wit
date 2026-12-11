@@ -283,6 +283,27 @@ interface file-viewer {
     column-headers: func() -> option<list<string>>;
 }
 
+/// Optional interactive event handler for `file-viewer-plugin` components (#97).
+/// Kept in a separate interface so existing read-only file viewers remain
+/// compatible without implementing `handle-record-event`.
+interface file-viewer-events {
+    use types.{plugin-error};
+    use file-viewer.{render-output};
+
+    /// Interactive widget event raised from a Custom-mode row (#97).
+    record record-event {
+        record-index: u64,
+        widget-id:    string,
+        kind:         string,
+        value:        string,
+    }
+
+    /// Handle an interactive widget event from a Custom-mode row (#97).
+    /// Return `some(render-output)` to replace that row's cached RenderNode,
+    /// or `none` if no re-render is needed.
+    handle-record-event: func(event: record-event) -> result<option<render-output>, plugin-error>;
+}
+
 
 // ---------------------------------------------------------------------------
 // http-client — host-provided import for data-source plugins
@@ -995,6 +1016,12 @@ world file-viewer-plugin {
     include base-plugin;
     export file-loader;
     export file-viewer;
+}
+
+/// A `file-viewer-plugin` that also handles interactive custom-cell events (#97).
+world file-viewer-interactive-plugin {
+    include file-viewer-plugin;
+    export file-viewer-events;
 }
 
 /// A plugin that renders a fully interactive panel (no file-loading required).
