@@ -18,8 +18,15 @@ use serde_json::Value;
 
 use crate::{KvPair, State};
 
-fn upsert_kv(list: &mut Vec<KvPair>, key: &str, value: &str) {
-    if let Some(existing) = list.iter_mut().find(|p| p.key.eq_ignore_ascii_case(key)) {
+fn upsert_kv(list: &mut Vec<KvPair>, key: &str, value: &str, case_insensitive: bool) {
+    let found = list.iter_mut().find(|p| {
+        if case_insensitive {
+            p.key.eq_ignore_ascii_case(key)
+        } else {
+            p.key == key
+        }
+    });
+    if let Some(existing) = found {
         existing.value = value.to_string();
         existing.enabled = true;
     } else {
@@ -41,11 +48,11 @@ pub(crate) fn run_pre_script(st: &mut State) {
         }
         if let Some(rest) = line.strip_prefix("set header ") {
             if let Some((k, v)) = rest.trim().split_once(char::is_whitespace) {
-                upsert_kv(&mut st.req_headers, k.trim(), v.trim());
+                upsert_kv(&mut st.req_headers, k.trim(), v.trim(), true);
             }
         } else if let Some(rest) = line.strip_prefix("set param ") {
             if let Some((k, v)) = rest.trim().split_once(char::is_whitespace) {
-                upsert_kv(&mut st.params, k.trim(), v.trim());
+                upsert_kv(&mut st.params, k.trim(), v.trim(), false);
             }
         } else if let Some(rest) = line.strip_prefix("set body ") {
             st.body = rest.to_string();

@@ -1450,10 +1450,19 @@ pub fn apply_event(st: &mut State, event: &UiEvent) {
         "auth-key-in" => st.auth_key_in = parse_str(&event.value),
 
         "send" if !st.url.is_empty() => {
-            if !st.pre_script.trim().is_empty() {
+            let req = if st.pre_script.trim().is_empty() {
+                build_request(st)
+            } else {
+                let saved_headers = st.req_headers.clone();
+                let saved_params = st.params.clone();
+                let saved_body = st.body.clone();
                 crate::scripts::run_pre_script(st);
-            }
-            let req = build_request(st);
+                let built = build_request(st);
+                st.req_headers = saved_headers;
+                st.params = saved_params;
+                st.body = saved_body;
+                built
+            };
             let request_id = http_client::submit(&req);
             st.pending_request_id = Some(request_id);
             st.loading = true;
