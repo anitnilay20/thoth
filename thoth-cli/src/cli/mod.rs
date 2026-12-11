@@ -24,7 +24,10 @@ pub struct CliOutput {
 /// Return whether an argument selects a built-in or discovered CLI command.
 pub fn is_known_command(argument: &str, plugin_ids: &[String]) -> bool {
     argument.starts_with('-')
-        || matches!(argument, "plugins" | "completions" | "graph" | "help")
+        || matches!(
+            argument,
+            "plugins" | "completions" | "search" | "graph" | "help"
+        )
         || plugin_ids.iter().any(|id| id == argument)
 }
 
@@ -47,9 +50,20 @@ enum Action {
     },
     Completions(Shell),
     QueryFile(Vec<String>, String),
+    Convert {
+        files: Vec<String>,
+        to: String,
+        out_dir: Option<String>,
+        sql: Option<String>,
+    },
+    SearchFile {
+        file: String,
+        query: String,
+        limit: usize,
+    },
     GraphFile {
         file: String,
-        layout: crate::json_graph::GraphLayout,
+        layout: thoth_core::json_graph::GraphLayout,
         format: String,
         depth: usize,
     },
@@ -95,12 +109,57 @@ where
             invocation,
         } => plugin_output(runtime.run_cli(&plugin_id, &invocation)),
         Action::QueryFile(files, sql) => file_viewer::action(&files, &sql),
+        Action::Convert {
+            files,
+            to,
+            out_dir,
+            sql,
+        } => convert_action(&files, &to, out_dir.as_deref(), sql.as_deref()),
+        Action::SearchFile { file, query, limit } => search_file_action(&file, &query, limit),
         Action::GraphFile {
             file,
             layout,
             format,
             depth,
         } => graph_file_action(&file, layout, &format, depth),
+    }
+}
+
+fn convert_action(
+    files: &[String],
+    to: &str,
+    out_dir: Option<&str>,
+    sql: Option<&str>,
+) -> CliOutput {
+    use std::path::{Path, PathBuf};
+    use thoth_core::file::convert::{ExportFormat, convert_batch};
+
+    let format = match ExportFormat::from_name(to) {
+        Ok(f) => f,
+        Err(e) => {
+            return CliOutput {
+                exit_code: 1,
+                stdout: String::new(),
+                stderr: format!("{e}\n"),
+            };
+        }
+    };
+    let inputs: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
+    let dir = out_dir.map(Path::new).unwrap_or_else(|| Path::new("."));
+    match convert_batch(&inputs, dir, format, sql) {
+        Ok(outputs) => {
+            let lines: Vec<String> = outputs.iter().map(|p| p.display().to_string()).collect();
+            CliOutput {
+                exit_code: 0,
+                stdout: format!("{}\n", lines.join("\n")),
+                stderr: String::new(),
+            }
+        }
+        Err(e) => CliOutput {
+            exit_code: 1,
+            stdout: String::new(),
+            stderr: format!("{e}\n"),
+        },
     }
 }
 
@@ -131,6 +190,13 @@ where
             invocation,
         } => plugin_output(runtime.run_cli(&plugin_id, &invocation)),
         Action::QueryFile(files, sql) => file_viewer::action(&files, &sql),
+        Action::Convert {
+            files,
+            to,
+            out_dir,
+            sql,
+        } => convert_action(&files, &to, out_dir.as_deref(), sql.as_deref()),
+        Action::SearchFile { file, query, limit } => search_file_action(&file, &query, limit),
         Action::GraphFile {
             file,
             layout,
@@ -182,6 +248,52 @@ fn command(schemas: &[CliSchema]) -> Command {
                         .long("depth")
                         .default_value("5")
                         .value_parser(value_parser!(usize)),
+                ),
+        )
+        .subcommand(
+            Command::new("search")
+                .about("Full-text BM25 search over a local file")
+                .arg(Arg::new("file").required(true).help("Path to the file"))
+                .arg(
+                    Arg::new("query")
+                        .required(true)
+                        .help("Search query (supports phrases, AND/OR, -term, field:term)"),
+                )
+                .arg(
+                    Arg::new("limit")
+                        .long("limit")
+                        .short('n')
+                        .default_value("20")
+                        .value_parser(value_parser!(usize)),
+                ),
+        )
+        .subcommand(
+            Command::new("convert")
+                .about("Convert files between JSON, NDJSON, CSV, and Parquet")
+                .arg(
+                    Arg::new("files")
+                        .required(true)
+                        .num_args(1..)
+                        .value_name("FILE"),
+                )
+                .arg(
+                    Arg::new("to")
+                        .long("to")
+                        .required(true)
+                        .value_name("FORMAT")
+                        .help("Output format: json, ndjson, csv, parquet"),
+                )
+                .arg(
+                    Arg::new("out-dir")
+                        .long("out-dir")
+                        .value_name("DIR")
+                        .help("Output directory (defaults to current directory)"),
+                )
+                .arg(
+                    Arg::new("sql")
+                        .long("sql")
+                        .value_name("QUERY")
+                        .help("Optional SQL SELECT over table `data` to filter/shape output"),
                 ),
         );
 
@@ -252,8 +364,8 @@ where
                 .map(String::as_str)
                 .unwrap_or("tree")
             {
-                "mindmap" => crate::json_graph::GraphLayout::MindMap,
-                _ => crate::json_graph::GraphLayout::Tree,
+                "mindmap" => thoth_core::json_graph::GraphLayout::MindMap,
+                _ => thoth_core::json_graph::GraphLayout::Tree,
             };
             Ok(Action::GraphFile {
                 file: matches
@@ -266,6 +378,33 @@ where
                     .cloned()
                     .unwrap_or_else(|| "svg".to_string()),
                 depth: *matches.get_one::<usize>("depth").unwrap_or(&5),
+            })
+        }
+        "search" => Ok(Action::SearchFile {
+            file: matches
+                .get_one::<String>("file")
+                .expect("file is required")
+                .clone(),
+            query: matches
+                .get_one::<String>("query")
+                .expect("query is required")
+                .clone(),
+            limit: *matches.get_one::<usize>("limit").unwrap_or(&20),
+        }),
+        "convert" => {
+            let files: Vec<String> = matches
+                .get_many::<String>("files")
+                .unwrap_or_default()
+                .cloned()
+                .collect();
+            let to = matches.get_one::<String>("to").cloned().unwrap_or_default();
+            let out_dir = matches.get_one::<String>("out-dir").cloned();
+            let sql = matches.get_one::<String>("sql").cloned();
+            Ok(Action::Convert {
+                files,
+                to,
+                out_dir,
+                sql,
             })
         }
         plugin_id => parse_plugin(plugin_id, matches, schemas),
@@ -311,9 +450,38 @@ fn parse_plugin(
     })
 }
 
+fn search_file_action(file: &str, query: &str, limit: usize) -> CliOutput {
+    let index = match thoth_core::fts::FtsIndex::open_or_build(std::path::Path::new(file)) {
+        Ok(idx) => idx,
+        Err(err) => {
+            return CliOutput {
+                exit_code: 1,
+                stdout: String::new(),
+                stderr: format!("{err}\n"),
+            };
+        }
+    };
+    let records: Vec<Value> = index
+        .search(query, limit)
+        .into_iter()
+        .map(|h| {
+            serde_json::json!({
+                "line": h.line_number,
+                "score": (h.score * 1000.0).round() / 1000.0,
+                "text": h.text,
+            })
+        })
+        .collect();
+    CliOutput {
+        exit_code: 0,
+        stdout: table_output::print_json(&records),
+        stderr: String::new(),
+    }
+}
+
 fn graph_file_action(
     file: &str,
-    layout: crate::json_graph::GraphLayout,
+    layout: thoth_core::json_graph::GraphLayout,
     format: &str,
     depth: usize,
 ) -> CliOutput {
@@ -337,7 +505,7 @@ fn graph_file_action(
             };
         }
     };
-    let graph = crate::json_graph::JsonGraph::from_value(&val, depth, 250, layout);
+    let graph = thoth_core::json_graph::JsonGraph::from_value(&val, depth, 250, layout);
     let stdout = match format {
         "mermaid" => graph.to_mermaid(),
         "json" => serde_json::to_string_pretty(&graph).unwrap_or_default(),
