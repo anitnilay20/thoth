@@ -1,3 +1,31 @@
+#[cfg(feature = "egui")]
+pub mod sql_completion;
+
+#[cfg(not(feature = "egui"))]
+#[allow(missing_docs)]
+pub mod sql_completion {
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct CompletionTable {
+        pub name: String,
+        #[serde(default)]
+        pub columns: Vec<String>,
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct CompletionSchema {
+        #[serde(default)]
+        pub tables: Vec<CompletionTable>,
+        #[serde(default)]
+        pub functions: Vec<String>,
+        #[serde(default)]
+        pub keywords: Vec<String>,
+    }
+}
+
+pub use sql_completion::{CompletionSchema, CompletionTable};
+
 use bon::Builder;
 use serde::{Deserialize, Serialize};
 
@@ -43,6 +71,27 @@ pub struct CustomSyntax {
     #[builder(default)]
     #[serde(default)]
     pub special: Vec<String>,
+}
+
+/// Map a file extension (without leading dot, case-insensitive) to a built-in
+/// [`CodeEditor`] / [`TextView`](crate::components::TextView) syntax name.
+pub fn syntax_for_extension(ext: &str) -> Option<&'static str> {
+    match ext.to_ascii_lowercase().as_str() {
+        "rs" => Some("rust"),
+        "sql" => Some("sql"),
+        "sh" | "bash" | "zsh" => Some("shell"),
+        "json" | "jsonc" | "ndjson" | "jsonl" => Some("json"),
+        "py" | "pyi" => Some("python"),
+        "ts" | "tsx" | "mts" | "cts" => Some("typescript"),
+        "js" | "jsx" | "mjs" | "cjs" => Some("javascript"),
+        "go" => Some("go"),
+        "yaml" | "yml" => Some("yaml"),
+        "toml" => Some("toml"),
+        "xml" | "html" | "htm" | "svg" => Some("xml"),
+        "css" | "scss" => Some("css"),
+        "c" | "h" | "cc" | "cpp" | "hpp" => Some("c"),
+        _ => None,
+    }
 }
 
 /// An editable, syntax-highlighted code editor. Owns its `value`;
@@ -101,6 +150,10 @@ pub struct CodeEditor {
     /// [`CodeEditor::syntax`] language name.
     #[serde(default)]
     pub custom_syntax: Option<CustomSyntax>,
+
+    /// Optional structured SQL schema for context-ranked autocomplete (#121).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion_schema: Option<CompletionSchema>,
 
     /// Character offsets at which to draw a clickable ▶ run-marker in the left
     /// gutter (e.g. the start of each SQL statement). A click reports the
@@ -217,13 +270,115 @@ impl CodeEditor {
             match self.syntax.as_deref() {
                 Some("rust") => Syntax::rust(),
                 Some("sql") => Syntax::sql(),
-                Some("shell") | Some("sh") | Some("bash") => Syntax::shell(),
+                Some("shell") | Some("sh") | Some("bash") | Some("zsh") => Syntax::shell(),
                 // The crate has no built-in JSON syntax; approximate it so JSON
                 // content isn't rendered as plain text: highlight the literals and
                 // treat strings via the default quote handling.
                 Some("json") => Syntax::new("json")
                     .with_comment("//")
                     .with_keywords(["true", "false", "null"]),
+                Some("python") | Some("py") => Syntax::new("python")
+                    .with_comment("#")
+                    .with_keywords([
+                        "def", "class", "import", "from", "as", "return", "if", "elif", "else",
+                        "for", "while", "in", "try", "except", "finally", "with", "yield", "async",
+                        "await", "lambda", "pass", "break", "continue", "raise", "True", "False",
+                        "None", "and", "or", "not", "is",
+                    ])
+                    .with_types([
+                        "int", "str", "float", "bool", "list", "dict", "set", "tuple",
+                    ]),
+                Some("typescript") | Some("ts") | Some("javascript") | Some("js") => {
+                    Syntax::new("typescript")
+                        .with_comment("//")
+                        .with_comment_multiline(["/*", "*/"])
+                        .with_keywords([
+                            "function",
+                            "const",
+                            "let",
+                            "var",
+                            "return",
+                            "if",
+                            "else",
+                            "for",
+                            "while",
+                            "switch",
+                            "case",
+                            "break",
+                            "continue",
+                            "import",
+                            "export",
+                            "from",
+                            "default",
+                            "class",
+                            "interface",
+                            "type",
+                            "enum",
+                            "extends",
+                            "implements",
+                            "async",
+                            "await",
+                            "try",
+                            "catch",
+                            "finally",
+                            "throw",
+                            "new",
+                            "this",
+                            "true",
+                            "false",
+                            "null",
+                            "undefined",
+                        ])
+                        .with_types(["string", "number", "boolean", "void", "any", "Promise"])
+                }
+                Some("go") => Syntax::new("go")
+                    .with_comment("//")
+                    .with_comment_multiline(["/*", "*/"])
+                    .with_keywords([
+                        "package",
+                        "import",
+                        "func",
+                        "return",
+                        "if",
+                        "else",
+                        "for",
+                        "range",
+                        "switch",
+                        "case",
+                        "default",
+                        "type",
+                        "struct",
+                        "interface",
+                        "map",
+                        "chan",
+                        "go",
+                        "defer",
+                        "select",
+                        "var",
+                        "const",
+                        "true",
+                        "false",
+                        "nil",
+                    ])
+                    .with_types(["string", "int", "int64", "bool", "error", "byte"]),
+                Some("yaml") | Some("yml") => Syntax::new("yaml")
+                    .with_comment("#")
+                    .with_keywords(["true", "false", "null", "yes", "no"]),
+                Some("toml") => Syntax::new("toml")
+                    .with_comment("#")
+                    .with_keywords(["true", "false"]),
+                Some("xml") | Some("html") => {
+                    Syntax::new("xml").with_comment_multiline(["<!--", "-->"])
+                }
+                Some("css") => Syntax::new("css").with_comment_multiline(["/*", "*/"]),
+                Some("c") | Some("cpp") => Syntax::new("c")
+                    .with_comment("//")
+                    .with_comment_multiline(["/*", "*/"])
+                    .with_keywords([
+                        "struct", "enum", "typedef", "const", "static", "return", "if", "else",
+                        "for", "while", "switch", "case", "true", "false", "NULL",
+                    ])
+                    .with_types(["int", "char", "void", "size_t", "bool", "float", "double"]),
                 _ => Syntax::default(),
             }
         };
@@ -398,8 +553,119 @@ impl CodeEditor {
                     } else {
                         &mut self.value
                     };
-                    let output = editor.show_with_completer(ui, text, &mut completer);
-                    let changed = !self.read_only && output.response.changed();
+                    let mut output = if self.completion_schema.is_some() {
+                        editor.show(ui, text)
+                    } else {
+                        editor.show_with_completer(ui, text, &mut completer)
+                    };
+                    let mut changed = !self.read_only && output.response.changed();
+
+                    // Context-ranked SQL completion popup (#121).
+                    if let Some(schema) = &self.completion_schema
+                        && !self.read_only
+                        && output.response.has_focus()
+                        && let Some(cr) = &output.cursor_range
+                    {
+                        let caret_chars = cr.primary.index;
+                        let cursor_byte = text
+                            .char_indices()
+                            .nth(caret_chars)
+                            .map(|(b, _)| b)
+                            .unwrap_or(text.len());
+                        let (ctx_kind, prefix) =
+                            sql_completion::classify_context(text, cursor_byte);
+                        let show_popup = !matches!(
+                            ctx_kind,
+                            sql_completion::CompletionContext::Suppress
+                        ) && (!prefix.is_empty()
+                            || matches!(
+                                ctx_kind,
+                                sql_completion::CompletionContext::ColumnOf(_)
+                            ));
+                        if show_popup {
+                            let items =
+                                sql_completion::rank_candidates(schema, text, cursor_byte);
+                            if !items.is_empty() {
+                                let sel_id = ui.make_persistent_id((
+                                    "sql_completer_sel",
+                                    self.id.as_str(),
+                                ));
+                                let mut sel = ui
+                                    .ctx()
+                                    .memory(|m| m.data.get_temp::<usize>(sel_id).unwrap_or(0))
+                                    .min(items.len() - 1);
+                                if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)) {
+                                    sel = (sel + 1) % items.len();
+                                } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
+                                    sel = if sel == 0 { items.len() - 1 } else { sel - 1 };
+                                }
+                                ui.ctx().memory_mut(|m| m.data.insert_temp(sel_id, sel));
+
+                                let accept = ui.input_mut(|i| {
+                                    i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)
+                                        || i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                                });
+                                if accept {
+                                    let chosen = &items[sel].label;
+                                    let replace_start = cursor_byte - prefix.len();
+                                    text.replace_range(replace_start..cursor_byte, chosen);
+                                    changed = true;
+                                } else {
+                                    let popup_pos = output.response.rect.left_bottom()
+                                        + egui::vec2(12.0, 2.0);
+                                    egui::Area::new(ui.make_persistent_id((
+                                        "sql_completer_popup",
+                                        self.id.as_str(),
+                                    )))
+                                    .order(egui::Order::Foreground)
+                                    .fixed_pos(popup_pos)
+                                    .show(ui.ctx(), |ui| {
+                                        egui::Frame::popup(ui.style())
+                                            .fill(colors.surface)
+                                            .stroke(egui::Stroke::new(1.0, colors.surface_raised))
+                                            .show(ui, |ui| {
+                                                ui.set_min_width(220.0);
+                                                for (idx, item) in items.iter().enumerate() {
+                                                    let is_sel = idx == sel;
+                                                    let bg = if is_sel {
+                                                        colors.surface_active
+                                                    } else {
+                                                        egui::Color32::TRANSPARENT
+                                                    };
+                                                    egui::Frame::NONE
+                                                        .fill(bg)
+                                                        .inner_margin(egui::Margin::symmetric(6, 3))
+                                                        .show(ui, |ui| {
+                                                            ui.horizontal(|ui| {
+                                                                ui.label(
+                                                                    egui::RichText::new(item.kind.badge())
+                                                                        .monospace()
+                                                                        .size(10.0)
+                                                                        .color(colors.accent),
+                                                                );
+                                                                ui.label(
+                                                                    egui::RichText::new(&item.label)
+                                                                        .monospace()
+                                                                        .size(12.0)
+                                                                        .color(colors.fg),
+                                                                );
+                                                                if let Some(detail) = &item.detail {
+                                                                    ui.label(
+                                                                        egui::RichText::new(detail)
+                                                                            .size(10.0)
+                                                                            .color(colors.fg_muted),
+                                                                    );
+                                                                }
+                                                            });
+                                                        });
+                                                }
+                                            });
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    let _ = &mut output;
 
                     // Caret + selection as character offsets, for run-at-cursor /
                     // run-selection.
@@ -584,5 +850,17 @@ mod tests {
         // A plugin that predates the field still deserialises, as editable.
         let old: CodeEditor = serde_json::from_str(r#"{"value":"x"}"#).unwrap();
         assert!(!old.read_only);
+    }
+
+    #[test]
+    fn maps_common_code_extensions_to_syntax_names() {
+        assert_eq!(syntax_for_extension("rs"), Some("rust"));
+        assert_eq!(syntax_for_extension("PY"), Some("python"));
+        assert_eq!(syntax_for_extension("tsx"), Some("typescript"));
+        assert_eq!(syntax_for_extension("sql"), Some("sql"));
+        assert_eq!(syntax_for_extension("yaml"), Some("yaml"));
+        assert_eq!(syntax_for_extension("toml"), Some("toml"));
+        assert_eq!(syntax_for_extension("go"), Some("go"));
+        assert_eq!(syntax_for_extension("log"), None);
     }
 }

@@ -17,7 +17,9 @@ pub mod core;
 pub mod dialogs;
 pub mod error;
 pub mod file;
+pub mod fts;
 pub mod helpers;
+pub mod json_graph;
 pub mod json_insights;
 pub mod mcp;
 pub mod notification;
@@ -28,6 +30,7 @@ pub mod plugin;
 pub mod settings;
 pub mod shortcuts;
 pub mod state;
+pub mod storage;
 pub mod theme;
 pub mod update;
 
