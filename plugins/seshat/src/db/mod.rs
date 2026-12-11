@@ -8,6 +8,7 @@
 //! (never the UI thread), via the plugin's `query` export.
 pub(crate) mod bigquery;
 pub(crate) mod clickhouse;
+pub(crate) mod duckdb;
 pub(crate) mod es;
 pub(crate) mod kafka;
 pub(crate) mod mongodb;
@@ -15,6 +16,7 @@ pub(crate) mod mysql;
 pub(crate) mod pg;
 pub(crate) mod redis;
 pub(crate) mod snowflake;
+pub(crate) mod sqlite;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -28,6 +30,8 @@ pub enum Engine {
     Mysql,
     Clickhouse,
     Elasticsearch,
+    DuckDB,
+    SQLite,
     MongoDb,
     Kafka,
     BigQuery,
@@ -189,6 +193,8 @@ pub fn adapter(engine: Engine) -> Box<dyn DbAdapter> {
         Engine::Mysql => Box::new(mysql::Mysql),
         Engine::Clickhouse => Box::new(clickhouse::ClickHouse),
         Engine::Elasticsearch => Box::new(es::Elasticsearch),
+        Engine::DuckDB => Box::new(duckdb::DuckDb),
+        Engine::SQLite => Box::new(sqlite::Sqlite),
         Engine::MongoDb => Box::new(mongodb::MongoDb),
         Engine::Kafka => Box::new(kafka::Kafka),
         Engine::BigQuery => Box::new(bigquery::BigQuery),
@@ -250,6 +256,8 @@ impl Engine {
             }
             Engine::BigQuery => format!("EXPLAIN {sql}"),
             Engine::Snowflake => format!("EXPLAIN USING JSON {sql}"),
+            Engine::DuckDB => format!("EXPLAIN (FORMAT JSON) {sql}"),
+            Engine::SQLite => format!("EXPLAIN QUERY PLAN {sql}"),
         }
     }
 }

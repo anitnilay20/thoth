@@ -821,8 +821,11 @@ fn open_filter_match(st: &State, index: usize) {
             let table = m.name.replace('`', "``");
             (None, format!("SELECT * FROM `{db}`.`{table}`"))
         }
-        crate::db::Engine::Postgres | crate::db::Engine::Snowflake => {
-            // Postgres / Snowflake: open a tab connected to the match's database.
+        crate::db::Engine::Postgres
+        | crate::db::Engine::Snowflake
+        | crate::db::Engine::DuckDB
+        | crate::db::Engine::SQLite => {
+            // Postgres / Snowflake / DuckDB / SQLite: open a tab connected to the match's database.
             let schema = m.schema.replace('"', "\"\"");
             let table = m.name.replace('"', "\"\"");
             (
@@ -926,7 +929,10 @@ fn open_table_data_named(st: &State, schema: &str, table: &str) {
             let table = table.replace('`', "``");
             format!("SELECT * FROM `{schema}`.`{table}`")
         }
-        crate::db::Engine::Postgres | crate::db::Engine::Snowflake => {
+        crate::db::Engine::Postgres
+        | crate::db::Engine::Snowflake
+        | crate::db::Engine::DuckDB
+        | crate::db::Engine::SQLite => {
             let schema = schema.replace('"', "\"\"");
             let table = table.replace('"', "\"\"");
             format!("SELECT * FROM \"{schema}\".\"{table}\"")
