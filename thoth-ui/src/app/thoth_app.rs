@@ -354,6 +354,7 @@ impl App for ThothApp {
 
         // Restore plugin tabs that were deferred while the core runtime initialized.
         self.poll_pending_plugin_restores();
+        self.poll_plugin_capability_prompts();
 
         // Handle OS-dispatched file opens (e.g. macOS Apple Events / Finder)
         self.poll_os_open_requests();
@@ -1571,6 +1572,41 @@ impl ThothApp {
         }
     }
 
+    /// Prompt once on first load for any loaded plugin that declares host
+    /// `permissions` in `plugin.toml` not yet recorded in `Settings` (#119).
+    fn poll_plugin_capability_prompts(&self) {
+        let Some(manager) = self.core.plugins.manager() else {
+            return;
+        };
+        for plugin in manager.registry.get_all_plugins() {
+            if plugin.permissions.is_empty()
+                || self
+                    .core
+                    .settings
+                    .plugins
+                    .capability_grants
+                    .contains_key(&plugin.id)
+                || !crate::plugin::capability_grants::mark_prompted(&plugin.id)
+            {
+                continue;
+            }
+            let allow_id = plugin.id.clone();
+            let allow_perms = plugin.permissions.clone();
+            let deny_id = plugin.id.clone();
+            crate::consent::manager::ConsentManager::push_capability_consent(
+                &plugin.id,
+                &plugin.name,
+                &plugin.permissions,
+                std::sync::Arc::new(move |_| {
+                    crate::plugin::capability_grants::grant(&allow_id, &allow_perms);
+                }),
+                std::sync::Arc::new(move |_| {
+                    crate::plugin::capability_grants::deny(&deny_id);
+                }),
+            );
+        }
+    }
+
     /// Snapshot the current open tabs and write them to persistent_state, then save to disk.
     fn save_session_if_dirty(&mut self) {
         if !self.core.session_dirty {
@@ -2526,11 +2562,18 @@ impl ThothApp {
             return None;
         }
 
+        // The 5k row cap was the file/engine contract. A plugin's
+        // `provide-dataset` used to return every row, so keep that here and
+        // only bound each individual read.
+        let cap = if meta.kind == "file" {
+            crate::file::to_dataset::CAP
+        } else {
+            usize::MAX
+        };
         let mut rows: Vec<Vec<String>> = Vec::new();
         let mut offset = 0u64;
-        while rows.len() < crate::file::to_dataset::CAP {
-            let want = (crate::file::to_dataset::CAP - rows.len())
-                .min(crate::papyrus::MAX_READ_LIMIT as usize) as u32;
+        while rows.len() < cap {
+            let want = (cap - rows.len()).min(crate::papyrus::MAX_READ_LIMIT as usize) as u32;
             let Some(page) = crate::papyrus::read(&handle, offset, want) else {
                 // The handle disappeared mid-read; let the caller fall back to
                 // the direct loader rather than charting a partial dataset.
