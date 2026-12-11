@@ -281,6 +281,14 @@ interface file-viewer {
     /// Optional custom column headers for the table view.
     /// Return `none` to use the keys from the first record as headers.
     column-headers: func() -> option<list<string>>;
+}
+
+/// Optional interactive event handler for `file-viewer-plugin` components (#97).
+/// Kept in a separate interface so existing read-only file viewers remain
+/// compatible without implementing `handle-record-event`.
+interface file-viewer-events {
+    use types.{plugin-error};
+    use file-viewer.{render-output};
 
     /// Interactive widget event raised from a Custom-mode row (#97).
     record record-event {
@@ -1008,6 +1016,12 @@ world file-viewer-plugin {
     include base-plugin;
     export file-loader;
     export file-viewer;
+}
+
+/// A `file-viewer-plugin` that also handles interactive custom-cell events (#97).
+world file-viewer-interactive-plugin {
+    include file-viewer-plugin;
+    export file-viewer-events;
 }
 
 /// A plugin that renders a fully interactive panel (no file-loading required).
