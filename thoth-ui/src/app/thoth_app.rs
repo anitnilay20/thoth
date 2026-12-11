@@ -49,6 +49,10 @@ pub struct ThothApp {
     /// itself; caching it here is what lets an unsaved theme **preview** repaint
     /// the canvas instead of waiting for the settings to be saved.
     canvas_color: egui::Color32,
+    /// Modal for opening remote S3 / GCS / Azure / HTTPS URIs via OpenDAL (#150).
+    remote_open_modal: components::remote_open_modal::RemoteOpenModal,
+    /// Keeps streamed remote temp files alive while open in tabs (#150).
+    remote_temp_files: Vec<thoth_core::storage::NamedTempFile>,
 }
 
 /// Build the synthetic `http-response` UiEvent delivered to a plugin when an
@@ -219,6 +223,8 @@ impl ThothApp {
             producer_signals: std::collections::HashMap::new(),
             unavailable_charts: std::collections::HashSet::new(),
             chart_export: None,
+            remote_open_modal: components::remote_open_modal::RemoteOpenModal::default(),
+            remote_temp_files: Vec::new(),
         }
     }
 
@@ -354,6 +360,7 @@ impl App for ThothApp {
 
         // Restore plugin tabs that were deferred while the core runtime initialized.
         self.poll_pending_plugin_restores();
+        self.poll_plugin_capability_prompts();
 
         // Handle OS-dispatched file opens (e.g. macOS Apple Events / Finder)
         self.poll_os_open_requests();
@@ -396,7 +403,31 @@ impl App for ThothApp {
         let shortcut_actions =
             ShortcutHandler::handle_shortcuts(ui.ctx(), &self.core.settings.shortcuts);
         self.handle_shortcut_actions(ui.ctx(), shortcut_actions);
+        self.dispatch_active_plugin_shortcut(ui.ctx());
         self.refresh_chart_sources();
+
+        // Release streamed remote temp files once no open tab references them.
+        self.remote_temp_files.retain(|t| {
+            self.window_state
+                .tab_manager
+                .tabs
+                .values()
+                .any(|tab| tab.file_path.as_deref() == Some(t.path()))
+        });
+
+        if let Some(temp) = self.remote_open_modal.render(ui) {
+            let path = temp.path().to_path_buf();
+            self.remote_temp_files.push(temp);
+            let nav_capacity = self.core.settings.performance.navigation_history_size;
+            let file_type = crate::components::toolbar::infer_file_type(&path);
+            let id = self.window_state.tab_manager.open_file(path, nav_capacity);
+            if let Some(tab) = self.window_state.tab_manager.tabs.get_mut(&id) {
+                if let Some(ft) = file_type {
+                    tab.file_type = ft;
+                }
+                tab.error = None;
+            }
+        }
 
         use crate::components::settings_dialog::{SettingsDialogEvent, SettingsDialogProps};
         use crate::components::traits::ContextComponent;
@@ -773,7 +804,78 @@ impl ThothApp {
                 ShortcutAction::SwitchToTab(idx) => {
                     self.window_state.tab_manager.switch_to_tab_by_index(idx);
                 }
+                ShortcutAction::SwitchToPlugin(idx) => {
+                    self.open_plugin_by_index(idx);
+                }
             }
+        }
+    }
+
+    /// Open or focus the `idx`-th interactive plugin (`data-source` or `new-ui-component`).
+    fn open_plugin_by_index(&mut self, idx: usize) {
+        let Some(manager) = self.core.plugins.manager() else {
+            return;
+        };
+        let mut plugins: Vec<crate::plugin::Plugin> = manager
+            .registry
+            .get_all_plugins()
+            .into_iter()
+            .filter(|p| {
+                p.capabilities
+                    .contains(&crate::plugin::Capability::DataSource)
+                    || p.capabilities
+                        .contains(&crate::plugin::Capability::NewUIComponent)
+            })
+            .cloned()
+            .collect();
+        plugins.sort_by(|a, b| a.name.cmp(&b.name));
+        let Some(plugin) = plugins.get(idx) else {
+            return;
+        };
+        Self::open_plugin_tab(
+            &mut self.window_state.tab_manager,
+            &manager,
+            &plugin.id,
+            None,
+            &self.core.settings,
+        );
+        self.core.session_dirty = true;
+    }
+
+    /// If the active tab is hosting a plugin pane that declared `[[shortcuts]]`,
+    /// match and dispatch any triggered custom shortcut as a `"shortcut"` event.
+    fn dispatch_active_plugin_shortcut(&mut self, ctx: &egui::Context) {
+        let Some(manager) = self.core.plugins.manager() else {
+            return;
+        };
+        let Some(tab_id) = self.window_state.tab_manager.active_tab_id() else {
+            return;
+        };
+        let Some(tab) = self.window_state.tab_manager.tabs.get(&tab_id) else {
+            return;
+        };
+        let Some(pane) = tab.active_plugin_pane.as_ref() else {
+            return;
+        };
+        let Some(plugin_meta) = manager.registry.get_by_id(&pane.plugin_id) else {
+            return;
+        };
+        if plugin_meta.shortcuts.is_empty() {
+            return;
+        }
+        if let Some(shortcut_id) = ShortcutHandler::match_plugin_shortcuts(
+            ctx,
+            &plugin_meta.shortcuts,
+            &self.core.settings.shortcuts,
+        ) {
+            self.dispatch_plugin_event_for(
+                tab_id,
+                crate::plugin::render_node::UiEvent {
+                    widget_id: shortcut_id,
+                    kind: "shortcut".to_string(),
+                    value: String::new(),
+                },
+            );
         }
     }
 
@@ -1286,6 +1388,9 @@ impl ThothApp {
                         tab.error = None;
                     }
                 }
+                components::toolbar::ToolbarEvent::OpenRemote => {
+                    self.remote_open_modal.show_dialog();
+                }
                 components::toolbar::ToolbarEvent::CloseTab => {
                     let was_empty = self.window_state.tab_manager.close_active_tab();
                     let now_empty = self.window_state.tab_manager.tabs.is_empty();
@@ -1349,6 +1454,7 @@ impl ThothApp {
                         }
                     }
                 }
+                MenuAction::OpenRemote => self.remote_open_modal.show_dialog(),
                 MenuAction::NewWindow => self.create_new_window(),
                 MenuAction::CloseTab => {
                     let was_empty = self.window_state.tab_manager.close_active_tab();
@@ -1496,6 +1602,41 @@ impl ThothApp {
         // All deferred tabs are now open — apply the saved active-tab index.
         if let Some(idx) = self.core.session_restore_active_index.take() {
             self.window_state.tab_manager.switch_to_tab_by_index(idx);
+        }
+    }
+
+    /// Prompt once on first load for any loaded plugin that declares host
+    /// `permissions` in `plugin.toml` not yet recorded in `Settings` (#119).
+    fn poll_plugin_capability_prompts(&self) {
+        let Some(manager) = self.core.plugins.manager() else {
+            return;
+        };
+        for plugin in manager.registry.get_all_plugins() {
+            if plugin.permissions.is_empty()
+                || self
+                    .core
+                    .settings
+                    .plugins
+                    .capability_grants
+                    .contains_key(&plugin.id)
+                || !crate::plugin::capability_grants::mark_prompted(&plugin.id)
+            {
+                continue;
+            }
+            let allow_id = plugin.id.clone();
+            let allow_perms = plugin.permissions.clone();
+            let deny_id = plugin.id.clone();
+            crate::consent::manager::ConsentManager::push_capability_consent(
+                &plugin.id,
+                &plugin.name,
+                &plugin.permissions,
+                std::sync::Arc::new(move |_| {
+                    crate::plugin::capability_grants::grant(&allow_id, &allow_perms);
+                }),
+                std::sync::Arc::new(move |_| {
+                    crate::plugin::capability_grants::deny(&deny_id);
+                }),
+            );
         }
     }
 
@@ -2454,11 +2595,18 @@ impl ThothApp {
             return None;
         }
 
+        // The 5k row cap was the file/engine contract. A plugin's
+        // `provide-dataset` used to return every row, so keep that here and
+        // only bound each individual read.
+        let cap = if meta.kind == "file" {
+            crate::file::to_dataset::CAP
+        } else {
+            usize::MAX
+        };
         let mut rows: Vec<Vec<String>> = Vec::new();
         let mut offset = 0u64;
-        while rows.len() < crate::file::to_dataset::CAP {
-            let want = (crate::file::to_dataset::CAP - rows.len())
-                .min(crate::papyrus::MAX_READ_LIMIT as usize) as u32;
+        while rows.len() < cap {
+            let want = (cap - rows.len()).min(crate::papyrus::MAX_READ_LIMIT as usize) as u32;
             let Some(page) = crate::papyrus::read(&handle, offset, want) else {
                 // The handle disappeared mid-read; let the caller fall back to
                 // the direct loader rather than charting a partial dataset.
