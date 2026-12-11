@@ -56,7 +56,8 @@ pub use card::{Card, CardAction, CardIcon};
 pub use checkbox::Checkbox;
 pub use code::Code;
 pub use code_editor::{
-    CodeEditor, CodeEditorOutput, CustomSyntax, RunRequest, syntax_for_extension,
+    CodeEditor, CodeEditorOutput, CompletionSchema, CompletionTable, CustomSyntax, RunRequest,
+    syntax_for_extension,
 };
 pub use context_menu::{ContextMenu, ContextMenuItem};
 #[cfg(feature = "egui")]
