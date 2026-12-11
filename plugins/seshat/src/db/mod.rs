@@ -6,11 +6,13 @@
 //! the host `tcp-client` shim, does its work, and closes. All methods are
 //! blocking and are only ever invoked on the host's db-runtime worker thread
 //! (never the UI thread), via the plugin's `query` export.
+pub(crate) mod bigquery;
 pub(crate) mod clickhouse;
 pub(crate) mod es;
 pub(crate) mod mysql;
 pub(crate) mod pg;
 pub(crate) mod redis;
+pub(crate) mod snowflake;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -24,6 +26,8 @@ pub enum Engine {
     Mysql,
     Clickhouse,
     Elasticsearch,
+    BigQuery,
+    Snowflake,
     Redis,
 }
 
@@ -181,6 +185,8 @@ pub fn adapter(engine: Engine) -> Box<dyn DbAdapter> {
         Engine::Mysql => Box::new(mysql::Mysql),
         Engine::Clickhouse => Box::new(clickhouse::ClickHouse),
         Engine::Elasticsearch => Box::new(es::Elasticsearch),
+        Engine::BigQuery => Box::new(bigquery::BigQuery),
+        Engine::Snowflake => Box::new(snowflake::Snowflake),
         Engine::Redis => Box::new(redis::Redis),
     }
 }
@@ -234,6 +240,8 @@ impl Engine {
             Engine::Mysql | Engine::Clickhouse => format!("EXPLAIN FORMAT=JSON {sql}"),
             // Elasticsearch and Redis have no SQL EXPLAIN.
             Engine::Elasticsearch | Engine::Redis => sql.to_string(),
+            Engine::BigQuery => format!("EXPLAIN {sql}"),
+            Engine::Snowflake => format!("EXPLAIN USING JSON {sql}"),
         }
     }
 }
