@@ -356,11 +356,16 @@ pub(crate) static STATE: PluginState<State> = PluginState::new();
 /// Engine picker groups `(category label, engines)` — drives the categorised
 /// card grid in the connection dialog. The group index is embedded in each
 /// list's widget id (`engine-list-<i>`) so clicks route back to the right engine.
-pub(crate) const ENGINE_GROUPS: [(&str, &[Engine]); 4] = [
-    ("SQL Databases", &[Engine::Postgres, Engine::Mysql]),
+pub(crate) const ENGINE_GROUPS: [(&str, &[Engine]); 6] = [
+    (
+        "SQL Databases",
+        &[Engine::Postgres, Engine::Mysql, Engine::Clickhouse],
+    ),
+    ("Cloud Warehouses", &[Engine::BigQuery, Engine::Snowflake]),
     ("Document Stores", &[Engine::MongoDb]),
     ("Streaming", &[Engine::Kafka]),
     ("Search", &[Engine::Elasticsearch]),
+    ("Key-Value", &[Engine::Redis]),
 ];
 
 /// Rows rendered per tree level before a "Show more" row appears (and how many
@@ -374,9 +379,13 @@ pub(crate) const ROW_PAGE: usize = 100;
 pub(crate) fn engine_from_value(v: &str) -> Engine {
     match v {
         "mysql" => Engine::Mysql,
+        "clickhouse" => Engine::Clickhouse,
         "elasticsearch" => Engine::Elasticsearch,
         "mongodb" => Engine::MongoDb,
         "kafka" => Engine::Kafka,
+        "bigquery" => Engine::BigQuery,
+        "snowflake" => Engine::Snowflake,
+        "redis" => Engine::Redis,
         _ => Engine::Postgres,
     }
 }
@@ -384,18 +393,26 @@ pub(crate) fn engine_label(e: Engine) -> &'static str {
     match e {
         Engine::Postgres => "PostgreSQL",
         Engine::Mysql => "MySQL",
+        Engine::Clickhouse => "ClickHouse",
         Engine::Elasticsearch => "Elasticsearch",
         Engine::MongoDb => "MongoDB",
         Engine::Kafka => "Kafka",
+        Engine::BigQuery => "BigQuery",
+        Engine::Snowflake => "Snowflake",
+        Engine::Redis => "Redis",
     }
 }
 pub(crate) fn engine_badge(e: Engine) -> (&'static str, &'static str) {
     match e {
         Engine::Postgres => ("PG", "blue"),
         Engine::Mysql => ("MY", "orange"),
+        Engine::Clickhouse => ("CH", "warning"),
         Engine::Elasticsearch => ("ES", "success"),
         Engine::MongoDb => ("MG", "success"),
         Engine::Kafka => ("KF", "orange"),
+        Engine::BigQuery => ("BQ", "blue"),
+        Engine::Snowflake => ("SF", "blue"),
+        Engine::Redis => ("RD", "error"),
     }
 }
 

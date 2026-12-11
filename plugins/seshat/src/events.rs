@@ -813,15 +813,16 @@ fn open_filter_match(st: &State, index: usize) {
     // open_table_data_named).
     let (target_db, sql) = match conn.engine {
         crate::db::Engine::Elasticsearch => (None, es_search_query(&m.name)),
-        crate::db::Engine::Mysql => {
+        crate::db::Engine::Redis => (None, format!("GET {}", m.name)),
+        crate::db::Engine::Mysql | crate::db::Engine::Clickhouse => {
             // MySQL: the schema is the database; qualify in the current connection.
             let db = m.database.clone().unwrap_or_else(|| m.schema.clone());
             let db = db.replace('`', "``");
             let table = m.name.replace('`', "``");
             (None, format!("SELECT * FROM `{db}`.`{table}`"))
         }
-        crate::db::Engine::Postgres => {
-            // Postgres: open a tab connected to the match's database.
+        crate::db::Engine::Postgres | crate::db::Engine::Snowflake => {
+            // Postgres / Snowflake: open a tab connected to the match's database.
             let schema = m.schema.replace('"', "\"\"");
             let table = m.name.replace('"', "\"\"");
             (
@@ -837,6 +838,11 @@ fn open_filter_match(st: &State, index: usize) {
             ),
         ),
         crate::db::Engine::Kafka => (None, format!("CONSUME {}", m.name)),
+        crate::db::Engine::BigQuery => {
+            let schema = m.schema.replace('`', "");
+            let table = m.name.replace('`', "");
+            (None, format!("SELECT * FROM `{schema}`.`{table}`"))
+        }
     };
     open_tab(
         &conn.name,
@@ -914,12 +920,13 @@ fn open_table_data_named(st: &State, schema: &str, table: &str) {
     // No LIMIT here — the run path caps rows and offers "Load more".
     let sql = match conn.engine {
         crate::db::Engine::Elasticsearch => es_search_query(table),
-        crate::db::Engine::Mysql => {
+        crate::db::Engine::Redis => format!("GET {table}"),
+        crate::db::Engine::Mysql | crate::db::Engine::Clickhouse | crate::db::Engine::BigQuery => {
             let schema = schema.replace('`', "``");
             let table = table.replace('`', "``");
             format!("SELECT * FROM `{schema}`.`{table}`")
         }
-        crate::db::Engine::Postgres => {
+        crate::db::Engine::Postgres | crate::db::Engine::Snowflake => {
             let schema = schema.replace('"', "\"\"");
             let table = table.replace('"', "\"\"");
             format!("SELECT * FROM \"{schema}\".\"{table}\"")
