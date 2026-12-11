@@ -20,6 +20,7 @@ pub mod file;
 pub mod fts;
 pub mod helpers;
 pub mod json_graph;
+pub mod json_insights;
 pub mod mcp;
 pub mod notification;
 pub mod papyrus;

@@ -26,7 +26,7 @@ pub fn is_known_command(argument: &str, plugin_ids: &[String]) -> bool {
     argument.starts_with('-')
         || matches!(
             argument,
-            "plugins" | "completions" | "search" | "graph" | "help"
+            "plugins" | "completions" | "search" | "graph" | "analyze" | "help"
         )
         || plugin_ids.iter().any(|id| id == argument)
 }
@@ -66,6 +66,11 @@ enum Action {
         layout: thoth_core::json_graph::GraphLayout,
         format: String,
         depth: usize,
+    },
+    AnalyzeFile {
+        file: String,
+        schema_only: bool,
+        ask: Option<String>,
     },
 }
 
@@ -122,6 +127,11 @@ where
             format,
             depth,
         } => graph_file_action(&file, layout, &format, depth),
+        Action::AnalyzeFile {
+            file,
+            schema_only,
+            ask,
+        } => analyze_file_action(&file, schema_only, ask.as_deref()),
     }
 }
 
@@ -203,6 +213,11 @@ where
             format,
             depth,
         } => graph_file_action(&file, layout, &format, depth),
+        Action::AnalyzeFile {
+            file,
+            schema_only,
+            ask,
+        } => analyze_file_action(&file, schema_only, ask.as_deref()),
     }
 }
 
@@ -223,6 +238,23 @@ fn command(schemas: &[CliSchema]) -> Command {
                 ),
         )
         .subcommand(file_viewer::command())
+        .subcommand(
+            Command::new("analyze")
+                .about("Infer JSON schema, field stats, anomalies, relationships, or translate NL queries")
+                .arg(Arg::new("file").required(true).help("Path to the JSON or NDJSON file"))
+                .arg(
+                    Arg::new("schema")
+                        .long("schema")
+                        .action(ArgAction::SetTrue)
+                        .help("Emit only the inferred JSON Schema"),
+                )
+                .arg(
+                    Arg::new("ask")
+                        .long("ask")
+                        .value_name("QUESTION")
+                        .help("Translate a natural-language question into SQL"),
+                ),
+        )
         .subcommand(
             Command::new("graph")
                 .about("Export a JSON file as an SVG, Mermaid flowchart, or node-graph JSON")
@@ -358,6 +390,14 @@ where
                 .expect("shell is required by clap"),
         )),
         "query-file" => Ok(file_viewer::parse(matches)),
+        "analyze" => Ok(Action::AnalyzeFile {
+            file: matches
+                .get_one::<String>("file")
+                .expect("file is required")
+                .clone(),
+            schema_only: matches.get_flag("schema"),
+            ask: matches.get_one::<String>("ask").cloned(),
+        }),
         "graph" => {
             let layout = match matches
                 .get_one::<String>("layout")
@@ -514,6 +554,52 @@ fn graph_file_action(
     CliOutput {
         exit_code: 0,
         stdout: format!("{stdout}\n"),
+        stderr: String::new(),
+    }
+}
+
+fn analyze_file_action(file: &str, schema_only: bool, ask: Option<&str>) -> CliOutput {
+    let raw = match std::fs::read_to_string(file) {
+        Ok(s) => s,
+        Err(err) => {
+            return CliOutput {
+                exit_code: 1,
+                stdout: String::new(),
+                stderr: format!("Failed to read {file}: {err}\n"),
+            };
+        }
+    };
+    let records: Vec<Value> = match serde_json::from_str::<Value>(&raw) {
+        Ok(Value::Array(arr)) => arr,
+        Ok(other) => vec![other],
+        Err(_) => raw
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .collect(),
+    };
+    let report = thoth_core::json_insights::analyze_records(&records);
+    if let Some(question) = ask {
+        let cols: Vec<String> = report.fields.iter().map(|f| f.path.clone()).collect();
+        let table = std::path::Path::new(file)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("data");
+        let sql = thoth_core::json_insights::nl_to_sql(table, question, &cols);
+        return CliOutput {
+            exit_code: 0,
+            stdout: format!("{sql}\n"),
+            stderr: String::new(),
+        };
+    }
+    let out = if schema_only {
+        serde_json::to_string_pretty(&report.schema).unwrap_or_default()
+    } else {
+        serde_json::to_string_pretty(&report).unwrap_or_default()
+    };
+    CliOutput {
+        exit_code: 0,
+        stdout: format!("{out}\n"),
         stderr: String::new(),
     }
 }
