@@ -406,6 +406,15 @@ impl App for ThothApp {
         self.dispatch_active_plugin_shortcut(ui.ctx());
         self.refresh_chart_sources();
 
+        // Release streamed remote temp files once no open tab references them.
+        self.remote_temp_files.retain(|t| {
+            self.window_state
+                .tab_manager
+                .tabs
+                .values()
+                .any(|tab| tab.file_path.as_deref() == Some(t.path()))
+        });
+
         if let Some(temp) = self.remote_open_modal.render(ui) {
             let path = temp.path().to_path_buf();
             self.remote_temp_files.push(temp);
@@ -1445,6 +1454,7 @@ impl ThothApp {
                         }
                     }
                 }
+                MenuAction::OpenRemote => self.remote_open_modal.show_dialog(),
                 MenuAction::NewWindow => self.create_new_window(),
                 MenuAction::CloseTab => {
                     let was_empty = self.window_state.tab_manager.close_active_tab();

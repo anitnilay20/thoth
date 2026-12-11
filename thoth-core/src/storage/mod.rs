@@ -199,6 +199,30 @@ fn storage_err(msg: impl Into<String>) -> ThothError {
     }
 }
 
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 /// Build an OpenDAL `Operator` configured for `uri` and optional `creds`.
 pub fn build_operator(uri: &RemoteUri, creds: Option<&StorageCredentials>) -> Result<Operator> {
     match uri.scheme {
@@ -237,15 +261,29 @@ pub fn build_operator(uri: &RemoteUri, creds: Option<&StorageCredentials>) -> Re
             if let Some(c) = creds
                 && !c.service_account_json.trim().is_empty()
             {
-                builder = builder.credential(c.service_account_json.trim());
+                let raw = c.service_account_json.trim();
+                let cred_b64 = if raw.starts_with('{') {
+                    encode_base64(raw.as_bytes())
+                } else {
+                    raw.to_string()
+                };
+                builder = builder.credential(&cred_b64);
             }
             Operator::new(builder).map_err(|e| storage_err(e.to_string()))
         }
         RemoteScheme::Azure => {
             let mut builder = services::Azblob::default().container(&uri.authority);
             if let Some(c) = creds {
-                if !c.account_name.trim().is_empty() {
-                    builder = builder.account_name(c.account_name.trim());
+                let acct = c.account_name.trim();
+                if !acct.is_empty() {
+                    builder = builder.account_name(acct);
+                    if c.endpoint.trim().is_empty() {
+                        builder =
+                            builder.endpoint(&format!("https://{acct}.blob.core.windows.net"));
+                    }
+                }
+                if !c.endpoint.trim().is_empty() {
+                    builder = builder.endpoint(c.endpoint.trim());
                 }
                 if !c.account_key.trim().is_empty() {
                     builder = builder.account_key(c.account_key.trim());
@@ -263,7 +301,6 @@ pub fn stream_to_temp_file(
     creds: Option<&StorageCredentials>,
     progress: &DownloadProgress,
 ) -> Result<NamedTempFile> {
-    let op = build_operator(uri, creds)?;
     let suffix = uri
         .extension()
         .map(|ext| format!(".{ext}"))
@@ -273,6 +310,48 @@ pub fn stream_to_temp_file(
         .suffix(&suffix)
         .tempfile()
         .map_err(|e| storage_err(format!("failed to create temp file: {e}")))?;
+
+    // For HTTP/HTTPS URLs, stream directly with reqwest so query strings and
+    // percent-encoded presigned URLs are preserved verbatim without re-encoding.
+    if uri.scheme == RemoteScheme::Http {
+        use std::io::Read as _;
+        let mut resp = reqwest::blocking::get(&uri.raw)
+            .map_err(|e| storage_err(format!("HTTP request failed: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(storage_err(format!(
+                "HTTP {} for {}",
+                resp.status(),
+                uri.raw
+            )));
+        }
+        if let Some(len) = resp.content_length() {
+            progress.total_bytes.store(len, Ordering::Relaxed);
+        }
+        let mut buf = [0u8; 64 * 1024];
+        let mut downloaded = 0u64;
+        loop {
+            if progress.cancelled.load(Ordering::Relaxed) {
+                return Err(storage_err("remote download cancelled"));
+            }
+            let n = resp
+                .read(&mut buf)
+                .map_err(|e| storage_err(format!("failed reading HTTP stream: {e}")))?;
+            if n == 0 {
+                break;
+            }
+            temp.write_all(&buf[..n])
+                .map_err(|e| storage_err(format!("failed writing temp file: {e}")))?;
+            downloaded += n as u64;
+            progress
+                .downloaded_bytes
+                .store(downloaded, Ordering::Relaxed);
+        }
+        temp.flush()
+            .map_err(|e| storage_err(format!("failed flushing temp file: {e}")))?;
+        return Ok(temp);
+    }
+
+    let op = build_operator(uri, creds)?;
 
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -295,32 +374,41 @@ pub fn stream_to_temp_file(
             .await
             .map_err(|e| storage_err(format!("failed to open remote object: {e}")))?;
 
-        let mut offset = 0u64;
-        const CHUNK: u64 = 64 * 1024;
-        loop {
+        if total == 0 {
             if progress.cancelled.load(Ordering::Relaxed) {
                 return Err(storage_err("remote download cancelled"));
             }
-            if total > 0 && offset >= total {
-                break;
-            }
-            let end = if total > 0 {
-                (offset + CHUNK).min(total)
-            } else {
-                offset + CHUNK
-            };
             let buf = reader
-                .read(offset..end)
+                .read(..)
                 .await
                 .map_err(|e| storage_err(format!("failed reading remote object: {e}")))?;
-            if buf.is_empty() {
-                break;
-            }
-            let n = buf.len() as u64;
-            temp.write_all(&buf.to_bytes())
+            let bytes = buf.to_bytes();
+            temp.write_all(&bytes)
                 .map_err(|e| storage_err(format!("failed writing temp file: {e}")))?;
-            offset += n;
-            progress.downloaded_bytes.store(offset, Ordering::Relaxed);
+            progress
+                .downloaded_bytes
+                .store(bytes.len() as u64, Ordering::Relaxed);
+        } else {
+            let mut offset = 0u64;
+            const CHUNK: u64 = 64 * 1024;
+            while offset < total {
+                if progress.cancelled.load(Ordering::Relaxed) {
+                    return Err(storage_err("remote download cancelled"));
+                }
+                let end = (offset + CHUNK).min(total);
+                let buf = reader
+                    .read(offset..end)
+                    .await
+                    .map_err(|e| storage_err(format!("failed reading remote object: {e}")))?;
+                if buf.is_empty() {
+                    break;
+                }
+                let n = buf.len() as u64;
+                temp.write_all(&buf.to_bytes())
+                    .map_err(|e| storage_err(format!("failed writing temp file: {e}")))?;
+                offset += n;
+                progress.downloaded_bytes.store(offset, Ordering::Relaxed);
+            }
         }
         temp.flush()
             .map_err(|e| storage_err(format!("failed flushing temp file: {e}")))?;

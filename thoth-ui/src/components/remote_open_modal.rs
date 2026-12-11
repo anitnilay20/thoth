@@ -100,7 +100,7 @@ impl RemoteOpenModal {
             .width(500.0)
             .build();
 
-        let _ = modal.show_with_footer(
+        let dismissed = modal.show_with_footer(
             ui,
             |ui| {
                 ui.add(
@@ -206,6 +206,8 @@ impl RemoteOpenModal {
                 }
 
                 if let Some(dl) = &self.download {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(100));
                     ui.add_space(12.0);
                     let downloaded = dl.progress.downloaded();
                     let total = dl.progress.total();
@@ -287,6 +289,10 @@ impl RemoteOpenModal {
             },
         );
 
+        if dismissed && !is_downloading {
+            close_modal = true;
+        }
+
         if cancel_download {
             if let Some(dl) = &self.download {
                 dl.progress.cancel();
@@ -299,20 +305,28 @@ impl RemoteOpenModal {
             match RemoteUri::parse(&self.uri_input) {
                 Ok(uri) => {
                     self.error = None;
-                    let has_creds = match uri.scheme {
+                    let has_secrets = match uri.scheme {
                         RemoteScheme::S3 => {
                             !self.creds.access_key_id.trim().is_empty()
                                 || !self.creds.secret_access_key.trim().is_empty()
-                                || !self.creds.endpoint.trim().is_empty()
                         }
                         RemoteScheme::Gcs => !self.creds.service_account_json.trim().is_empty(),
-                        RemoteScheme::Azure => !self.creds.account_name.trim().is_empty(),
+                        RemoteScheme::Azure => !self.creds.account_key.trim().is_empty(),
                         RemoteScheme::File | RemoteScheme::Http => false,
                     };
-                    if has_creds {
-                        let _ = self.creds.save_for(uri.scheme);
+                    let has_config = has_secrets
+                        || match uri.scheme {
+                            RemoteScheme::S3 => {
+                                !self.creds.region.trim().is_empty()
+                                    || !self.creds.endpoint.trim().is_empty()
+                            }
+                            RemoteScheme::Azure => !self.creds.account_name.trim().is_empty(),
+                            _ => false,
+                        };
+                    if has_secrets && let Err(e) = self.creds.save_for(uri.scheme) {
+                        self.error = Some(e.to_string());
                     }
-                    let creds = has_creds.then(|| self.creds.clone());
+                    let creds = has_config.then(|| self.creds.clone());
                     let progress = DownloadProgress::new();
                     let worker_progress = progress.clone();
                     let (tx, rx) = mpsc::channel();
