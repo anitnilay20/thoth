@@ -9,6 +9,8 @@ use crate::db::Engine;
 const POSTGRES: &[u8] = include_bytes!("../assets/icons/postgres.png");
 const MYSQL: &[u8] = include_bytes!("../assets/icons/mysql.png");
 const ELASTICSEARCH: &[u8] = include_bytes!("../assets/icons/elasticsearch.png");
+const MONGODB: &[u8] = include_bytes!("../assets/icons/mongodb.svg");
+const KAFKA: &[u8] = include_bytes!("../assets/icons/kafka.svg");
 const BIGQUERY: &[u8] = include_bytes!("../assets/icons/bigquery.svg");
 const SNOWFLAKE: &[u8] = include_bytes!("../assets/icons/snowflake.svg");
 
@@ -19,6 +21,8 @@ pub(crate) fn engine_logo(e: Engine) -> (&'static str, &'static [u8]) {
         Engine::Mysql => ("bytes://seshat/mysql", MYSQL),
         Engine::Clickhouse => ("bytes://seshat/clickhouse", POSTGRES),
         Engine::Elasticsearch => ("bytes://seshat/elasticsearch", ELASTICSEARCH),
+        Engine::MongoDb => ("bytes://seshat/mongodb.svg", MONGODB),
+        Engine::Kafka => ("bytes://seshat/kafka.svg", KAFKA),
         Engine::BigQuery => ("bytes://seshat/bigquery.svg", BIGQUERY),
         Engine::Snowflake => ("bytes://seshat/snowflake.svg", SNOWFLAKE),
         Engine::Redis => ("bytes://seshat/redis", ELASTICSEARCH),

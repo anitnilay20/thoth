@@ -356,12 +356,14 @@ pub(crate) static STATE: PluginState<State> = PluginState::new();
 /// Engine picker groups `(category label, engines)` — drives the categorised
 /// card grid in the connection dialog. The group index is embedded in each
 /// list's widget id (`engine-list-<i>`) so clicks route back to the right engine.
-pub(crate) const ENGINE_GROUPS: [(&str, &[Engine]); 4] = [
+pub(crate) const ENGINE_GROUPS: [(&str, &[Engine]); 6] = [
     (
         "SQL Databases",
         &[Engine::Postgres, Engine::Mysql, Engine::Clickhouse],
     ),
     ("Cloud Warehouses", &[Engine::BigQuery, Engine::Snowflake]),
+    ("Document Stores", &[Engine::MongoDb]),
+    ("Streaming", &[Engine::Kafka]),
     ("Search", &[Engine::Elasticsearch]),
     ("Key-Value", &[Engine::Redis]),
 ];
@@ -379,6 +381,8 @@ pub(crate) fn engine_from_value(v: &str) -> Engine {
         "mysql" => Engine::Mysql,
         "clickhouse" => Engine::Clickhouse,
         "elasticsearch" => Engine::Elasticsearch,
+        "mongodb" => Engine::MongoDb,
+        "kafka" => Engine::Kafka,
         "bigquery" => Engine::BigQuery,
         "snowflake" => Engine::Snowflake,
         "redis" => Engine::Redis,
@@ -391,6 +395,8 @@ pub(crate) fn engine_label(e: Engine) -> &'static str {
         Engine::Mysql => "MySQL",
         Engine::Clickhouse => "ClickHouse",
         Engine::Elasticsearch => "Elasticsearch",
+        Engine::MongoDb => "MongoDB",
+        Engine::Kafka => "Kafka",
         Engine::BigQuery => "BigQuery",
         Engine::Snowflake => "Snowflake",
         Engine::Redis => "Redis",
@@ -402,6 +408,8 @@ pub(crate) fn engine_badge(e: Engine) -> (&'static str, &'static str) {
         Engine::Mysql => ("MY", "orange"),
         Engine::Clickhouse => ("CH", "warning"),
         Engine::Elasticsearch => ("ES", "success"),
+        Engine::MongoDb => ("MG", "success"),
+        Engine::Kafka => ("KF", "orange"),
         Engine::BigQuery => ("BQ", "blue"),
         Engine::Snowflake => ("SF", "blue"),
         Engine::Redis => ("RD", "error"),

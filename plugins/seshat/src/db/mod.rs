@@ -9,6 +9,8 @@
 pub(crate) mod bigquery;
 pub(crate) mod clickhouse;
 pub(crate) mod es;
+pub(crate) mod kafka;
+pub(crate) mod mongodb;
 pub(crate) mod mysql;
 pub(crate) mod pg;
 pub(crate) mod redis;
@@ -26,6 +28,8 @@ pub enum Engine {
     Mysql,
     Clickhouse,
     Elasticsearch,
+    MongoDb,
+    Kafka,
     BigQuery,
     Snowflake,
     Redis,
@@ -185,6 +189,8 @@ pub fn adapter(engine: Engine) -> Box<dyn DbAdapter> {
         Engine::Mysql => Box::new(mysql::Mysql),
         Engine::Clickhouse => Box::new(clickhouse::ClickHouse),
         Engine::Elasticsearch => Box::new(es::Elasticsearch),
+        Engine::MongoDb => Box::new(mongodb::MongoDb),
+        Engine::Kafka => Box::new(kafka::Kafka),
         Engine::BigQuery => Box::new(bigquery::BigQuery),
         Engine::Snowflake => Box::new(snowflake::Snowflake),
         Engine::Redis => Box::new(redis::Redis),
@@ -238,8 +244,10 @@ impl Engine {
             // MySQL's ANALYZE only emits TREE format, so JSON stays estimate-only
             // (no actual run times — the plan renderer bars by cost instead).
             Engine::Mysql | Engine::Clickhouse => format!("EXPLAIN FORMAT=JSON {sql}"),
-            // Elasticsearch and Redis have no SQL EXPLAIN.
-            Engine::Elasticsearch | Engine::Redis => sql.to_string(),
+            // Non-SQL engines have no SQL EXPLAIN.
+            Engine::Elasticsearch | Engine::Redis | Engine::MongoDb | Engine::Kafka => {
+                sql.to_string()
+            }
             Engine::BigQuery => format!("EXPLAIN {sql}"),
             Engine::Snowflake => format!("EXPLAIN USING JSON {sql}"),
         }

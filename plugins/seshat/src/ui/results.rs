@@ -20,7 +20,10 @@ pub fn results_view(state: &State) -> RenderNode {
     // dropping one here can't misroute the others.
     let explain = !matches!(
         state.engine(),
-        crate::db::Engine::Elasticsearch | crate::db::Engine::Redis
+        crate::db::Engine::Elasticsearch
+            | crate::db::Engine::Redis
+            | crate::db::Engine::MongoDb
+            | crate::db::Engine::Kafka
     );
 
     let mut headers = vec!["Results".to_string(), "Messages".to_string()];
