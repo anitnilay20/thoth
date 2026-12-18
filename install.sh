@@ -47,9 +47,10 @@ esac
 
 # ── resolve the latest release tag ────────────────────────────────────────────
 info "Finding the latest Thoth release…"
+# Read the entire response so curl can finish writing under pipefail.
 tag="$(curl -fsSL --connect-timeout 10 --max-time 30 "https://api.github.com/repos/$REPO/releases/latest" \
-  | grep -m1 '"tag_name"' \
-  | sed -E 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/')"
+    | sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' \
+    | sed -n '1p')" || die "could not fetch the latest release metadata."
 [ -n "$tag" ] || die "could not determine the latest release tag."
 info "Latest release: ${BOLD}${tag}${RESET}"
 
