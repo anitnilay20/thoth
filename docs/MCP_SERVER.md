@@ -54,19 +54,20 @@ Add to `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS)
 claude mcp add --transport stdio thoth -- /path/to/thoth mcp serve
 ```
 
-#### GitHub Copilot
+#### GitHub Copilot in VS Code
 
-Add to your VS Code `settings.json` or `.vscode/mcp.json`:
+Create `.vscode/mcp.json` in your workspace. Replace `/path/to/thoth` with the path to your Thoth executable. If the file already exists, add `thoth` to its `servers` object.
 
 ```json
 {
-  "mcp": {
-    "servers": {
-      "thoth": {
-        "type": "stdio",
-        "command": "/path/to/thoth",
-        "args": ["mcp", "serve"]
-      }
+  "servers": {
+    "thoth": {
+      "type": "stdio",
+      "command": "/path/to/thoth",
+      "args": [
+        "mcp",
+        "serve"
+      ]
     }
   }
 }
