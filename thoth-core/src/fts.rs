@@ -169,6 +169,7 @@ impl FtsIndex {
         for group in &parsed.groups {
             let mut candidates: Option<HashSet<usize>> = None;
             let mut group_scores: HashMap<usize, f64> = HashMap::new();
+            let mut excluded = HashSet::new();
 
             for clause in group {
                 match clause {
@@ -232,17 +233,14 @@ impl FtsIndex {
                             None => term.clone(),
                         };
                         if let Some(list) = self.postings.get(&key) {
-                            let excluded: HashSet<usize> = list.iter().map(|&(d, _)| d).collect();
-                            if let Some(ref mut prev) = candidates {
-                                prev.retain(|d| !excluded.contains(d));
-                            }
+                            excluded.extend(list.iter().map(|&(doc_id, _)| doc_id));
                         }
                     }
                 }
             }
 
             if let Some(matched) = candidates {
-                for doc_id in matched {
+                for &doc_id in matched.difference(&excluded) {
                     let s = group_scores.get(&doc_id).copied().unwrap_or(0.0);
                     *scores.entry(doc_id).or_insert(0.0) += s;
                 }
@@ -482,6 +480,32 @@ mod tests {
 
         let neg_hits = idx.search("connection -staging", 10);
         assert!(neg_hits.iter().all(|h| h.line_number != 2));
+    }
+
+    #[test]
+    fn exclusions_work_in_either_term_order() {
+        let idx = FtsIndex::from_lines([(1, "error debug"), (2, "error retry")]);
+        for query in ["error -debug", "-debug error"] {
+            let hits = idx.search(query, 10);
+            let lines: Vec<_> = hits.iter().map(|hit| hit.line_number).collect();
+            assert_eq!(lines, [2], "{query}");
+        }
+    }
+
+    #[test]
+    fn exclusions_only_apply_within_their_or_group() {
+        let idx = FtsIndex::from_lines([
+            (1, "error debug"),
+            (2, "error retry"),
+            (3, "notice debug"),
+            (4, "notice error debug"),
+        ]);
+        for query in ["-debug error OR notice", "notice OR -debug error"] {
+            let hits = idx.search(query, 10);
+            let mut lines: Vec<_> = hits.iter().map(|hit| hit.line_number).collect();
+            lines.sort_unstable();
+            assert_eq!(lines, [2, 3, 4], "{query}");
+        }
     }
 
     #[test]
