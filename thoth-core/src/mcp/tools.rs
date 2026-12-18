@@ -324,14 +324,13 @@ impl ThothMcpServer {
     fn get_record_count(
         &self,
         Parameters(params): Parameters<GetRecordCountParams>,
-    ) -> Json<GetRecordCountResult> {
-        let count = self
+    ) -> Result<Json<GetRecordCountResult>, String> {
+        let record_count = self
             .state
-            .with_file(&params.handle, |file| file.record_count());
+            .with_file(&params.handle, |file| file.record_count())
+            .ok_or_else(|| format!("no file with handle '{}'", params.handle))?;
 
-        Json(GetRecordCountResult {
-            record_count: count.unwrap_or(0),
-        })
+        Ok(Json(GetRecordCountResult { record_count }))
     }
 
     #[tool(
@@ -689,5 +688,24 @@ pub fn infer_schema(samples: &[serde_json::Value]) -> serde_json::Value {
         // Mixed types
         let types: Vec<&&str> = types_seen.iter().collect();
         json!({"type": types})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rmcp::handler::server::tool::IntoCallToolResult;
+
+    #[test]
+    fn unknown_handle_is_a_tool_error_when_counting_records() {
+        let server = ThothMcpServer::new(ServerState::new());
+        let response = server
+            .get_record_count(Parameters(GetRecordCountParams {
+                handle: "missing".to_string(),
+            }))
+            .into_call_tool_result()
+            .unwrap();
+        assert_eq!(response.is_error, Some(true));
+        assert!(response.structured_content.is_none());
     }
 }
