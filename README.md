@@ -125,9 +125,9 @@ Download the latest release from [GitHub Releases](https://github.com/anitnilay2
 
 ### Keep settings with a portable installation
 
-Create a writable directory named `portable` beside the extracted executable before launching Thoth. On Windows, for example, place `portable\` in the folder containing `thoth.exe`. On Linux, run `mkdir -p portable` from the directory containing the `thoth` binary.
+Close Thoth if it is running. Then create a writable directory named `portable` beside the extracted executable. On Windows, for example, place `portable\` in the folder containing `thoth.exe`. On Linux, run `mkdir -p portable` from the directory containing the `thoth` binary.
 
-If you already use Thoth, close it before switching. To keep your settings, copy the contents of your current configuration directory into the new, empty `portable/` directory. The usual source is `%APPDATA%\thoth` on Windows or `$XDG_CONFIG_HOME/thoth` on Linux (normally `~/.config/thoth`). If you use `THOTH_CONFIG_DIR`, copy from that directory and unset the variable before relaunching. Thoth reads from the selected directory at startup. An empty directory starts with default settings.
+To keep existing settings, copy the contents of your current configuration directory into the new, empty `portable/` directory. The usual source is `%APPDATA%\thoth` on Windows or `$XDG_CONFIG_HOME/thoth` on Linux (normally `~/.config/thoth`). If you use `THOTH_CONFIG_DIR`, copy from that directory and unset the variable before relaunching. An empty directory starts with default settings.
 
 Change a preference in Settings, save it, and check for `settings.toml` inside `portable/`. If `THOTH_CONFIG_DIR` has a non-empty value, look for `settings.toml` in that directory instead. With an empty or unset override and no sibling `portable/` directory, Thoth uses the platform config directory.
 
