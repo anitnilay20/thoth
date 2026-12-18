@@ -106,7 +106,7 @@ Download the latest release from [GitHub Releases](https://github.com/anitnilay2
 **Option 2: Portable**
 
 1. Download `thoth-x86_64-pc-windows-msvc.zip`
-2. Extract and run `thoth.exe`
+2. Extract the archive. To keep settings beside the executable, follow [the portable storage steps](#keep-settings-with-a-portable-installation) before running `thoth.exe`.
 
 #### Linux
 
@@ -121,7 +121,17 @@ Download the latest release from [GitHub Releases](https://github.com/anitnilay2
 1. Download `thoth-x86_64-unknown-linux-gnu.tar.gz`
 2. Extract: `tar -xzf thoth-x86_64-unknown-linux-gnu.tar.gz`
 3. Make executable: `chmod +x thoth`
-4. Run: `./thoth`
+4. To keep settings beside the executable, follow [the portable storage steps](#keep-settings-with-a-portable-installation) before running `./thoth`.
+
+### Keep settings with a portable installation
+
+The v0.5.0 release archives use the platform configuration directory by default. To keep settings beside the executable, [build from source](#building-from-source) on `main` or use a release that includes [portable storage support](https://github.com/anitnilay20/thoth/pull/180).
+
+Close Thoth if it is running. Then create a writable directory named `portable` beside the extracted executable. On Windows, for example, place `portable\` in the folder containing `thoth.exe`. On Linux, run `mkdir -p portable` from the directory containing the `thoth` binary.
+
+To keep existing settings, copy the contents of your current configuration directory into the new, empty `portable/` directory. The usual source is `%APPDATA%\thoth` on Windows or `$XDG_CONFIG_HOME/thoth` on Linux (normally `~/.config/thoth`). If you use `THOTH_CONFIG_DIR`, copy from that directory and unset the variable before relaunching. An empty directory starts with default settings.
+
+Launch Thoth, change a preference in Settings, and save it. Open `portable/settings.toml` and confirm that the preference has the value you just saved. If `THOTH_CONFIG_DIR` has a non-empty value, check `settings.toml` in that directory instead. With an empty or unset override and no sibling `portable/` directory, Thoth uses the platform config directory.
 
 ### Building from Source
 
