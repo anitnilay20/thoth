@@ -123,6 +123,12 @@ Download the latest release from [GitHub Releases](https://github.com/anitnilay2
 3. Make executable: `chmod +x thoth`
 4. Run: `./thoth`
 
+### Keep settings with a portable installation
+
+Create a writable directory named `portable` beside the extracted executable before launching Thoth. On Windows, for example, place `portable\` in the folder containing `thoth.exe`. On Linux, run `mkdir -p portable` from the directory containing the `thoth` binary.
+
+Change a preference in Settings, save it, and check for `settings.toml` inside `portable/`. If `THOTH_CONFIG_DIR` has a non-empty value, look for `settings.toml` in that directory instead. With an empty or unset override and no sibling `portable/` directory, Thoth uses the platform config directory.
+
 ### Building from Source
 
 #### Prerequisites
