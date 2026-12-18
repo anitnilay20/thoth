@@ -56,7 +56,9 @@ claude mcp add --transport stdio thoth -- /path/to/thoth mcp serve
 
 #### GitHub Copilot in VS Code
 
-Create `.vscode/mcp.json` in your workspace. Replace `/path/to/thoth` with the path to your Thoth executable. If the file already exists, add `thoth` to its `servers` object.
+Create `.vscode/mcp.json` in your workspace. If the file already exists, add `thoth` to its `servers` object.
+
+Replace `/path/to/thoth` with the path to your Thoth executable. On Windows, use forward slashes (`C:/Tools/thoth.exe`) or double each backslash (`C:\\Tools\\thoth.exe`) so the path is valid JSON.
 
 ```json
 {
