@@ -131,7 +131,18 @@ fn read_only(sql: &str) -> Result<()> {
     while let Some(c) = chars.next() {
         match c {
             '\'' | '"' => {
+                // Only E'...' strings treat a backslash as an escape. An E
+                // at the end of an identifier is part of that identifier.
+                let escaped = c == '\''
+                    && bare.strip_suffix(['E', 'e']).is_some_and(|prefix| {
+                        !prefix
+                            .ends_with(|ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '$'))
+                    });
                 while let Some(end) = chars.next() {
+                    if escaped && end == '\\' {
+                        chars.next();
+                        continue;
+                    }
                     if end == c {
                         if chars.peek() == Some(&c) {
                             chars.next();

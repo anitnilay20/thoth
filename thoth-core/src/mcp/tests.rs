@@ -221,6 +221,11 @@ fn only_read_only_statements_reach_the_engine() {
         assert!(error.to_string().contains("EXPLAIN ANALYZE"), "{error}");
     }
 
+    // An escaped quote belongs to the string, but the closing quote
+    // still ends it before the second SELECT.
+    let error = run(r"SELECT E'\''; SELECT 2".to_string()).unwrap_err();
+    assert!(error.to_string().contains("only one statement"), "{error}");
+
     // Somewhere writable on every platform, so "the COPY did not happen" is
     // an assertion rather than an accident of where /tmp is.
     let scratch = tempfile::tempdir().expect("scratch dir");
@@ -260,6 +265,11 @@ fn only_read_only_statements_reach_the_engine() {
         "EXPLAIN -- plan\r\nSELECT 1".to_string(),
         format!("EXPLAIN /* outer /* inner */ note */ SELECT * FROM {alias}"),
         format!("EXPLAIN (FORMAT JSON) SELECT 'analyze' FROM {alias}"),
+        r"SELECT E'\'/*' AS s".to_string(),
+        r"SELECT e'it\'s; fine' AS s".to_string(),
+        r"SELECT E'\\' AS s".to_string(),
+        r"SELECT 'it''s; fine' AS s".to_string(),
+        r"SELECT '\' AS s".to_string(),
         format!("SELECT 'a;b' AS s FROM {alias}"),
     ] {
         assert!(run(fine.clone()).is_ok(), "{fine:?} was refused");
