@@ -211,6 +211,7 @@ fn only_read_only_statements_reach_the_engine() {
 
     for sql in [
         "EXPLAIN ANALYZE SELECT 1",
+        "EXPLAIN -- plan\rANALYZE\nSELECT 1",
         "EXPLAIN (ANALYZE) SELECT 1",
         r#"EXPLAIN ("analyze") SELECT 1"#,
         "EXPLAIN /* outer /* inner */ SELECT */ ANALYZE SELECT 1",
@@ -253,6 +254,10 @@ fn only_read_only_statements_reach_the_engine() {
         format!("WITH t AS (SELECT * FROM {alias}) SELECT * FROM t"),
         format!("DESCRIBE SELECT * FROM {alias}"),
         format!("EXPLAIN SELECT * FROM {alias}"),
+        "EXPLAIN SHOW;".to_string(),
+        "EXPLAIN DESCRIBE(SELECT 1)".to_string(),
+        "EXPLAIN -- plan\rSELECT 1".to_string(),
+        "EXPLAIN -- plan\r\nSELECT 1".to_string(),
         format!("EXPLAIN /* outer /* inner */ note */ SELECT * FROM {alias}"),
         format!("EXPLAIN (FORMAT JSON) SELECT 'analyze' FROM {alias}"),
         format!("SELECT 'a;b' AS s FROM {alias}"),

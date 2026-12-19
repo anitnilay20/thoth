@@ -145,7 +145,7 @@ fn read_only(sql: &str) -> Result<()> {
             }
             '-' if chars.peek() == Some(&'-') => {
                 for rest in chars.by_ref() {
-                    if rest == '\n' {
+                    if matches!(rest, '\r' | '\n') {
                         break;
                     }
                 }
@@ -210,7 +210,12 @@ fn read_only(sql: &str) -> Result<()> {
             }
             query = rest;
         }
-        let statement = query.split_whitespace().next().unwrap_or_default();
+        // A read keyword can abut a parenthesis or the trailing semicolon.
+        let statement = query
+            .trim_start()
+            .split(|c: char| c.is_whitespace() || matches!(c, '(' | ';'))
+            .next()
+            .unwrap_or_default();
         if !READS
             .iter()
             .any(|kind| statement.eq_ignore_ascii_case(kind))
