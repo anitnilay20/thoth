@@ -140,7 +140,8 @@ fn read_only(sql: &str) -> Result<()> {
                         }
                     }
                 }
-                bare.push(' ');
+                // Keep a placeholder so quoted options cannot disappear.
+                bare.push_str(" ? ");
             }
             '-' if chars.peek() == Some(&'-') => {
                 for rest in chars.by_ref() {
@@ -152,12 +153,20 @@ fn read_only(sql: &str) -> Result<()> {
             }
             '/' if chars.peek() == Some(&'*') => {
                 chars.next();
-                let mut last = ' ';
-                for rest in chars.by_ref() {
-                    if last == '*' && rest == '/' {
-                        break;
+                let mut depth = 1;
+                while depth > 0 {
+                    match chars.next() {
+                        Some('/') if chars.peek() == Some(&'*') => {
+                            chars.next();
+                            depth += 1;
+                        }
+                        Some('*') if chars.peek() == Some(&'/') => {
+                            chars.next();
+                            depth -= 1;
+                        }
+                        None => return refuse("unterminated block comment"),
+                        _ => {}
                     }
-                    last = rest;
                 }
                 bare.push(' ');
             }
@@ -174,27 +183,39 @@ fn read_only(sql: &str) -> Result<()> {
         .next()
         .unwrap_or_default()
         .to_ascii_lowercase();
-    const READS: [&str; 5] = ["select", "with", "describe", "show", "explain"];
-    if !READS.contains(&first.as_str()) {
+    const READS: [&str; 4] = ["select", "with", "describe", "show"];
+    if first != "explain" && !READS.contains(&first.as_str()) {
         return refuse(&format!(
-            "only read-only statements are allowed here ({}), not '{first}'",
+            "only read-only statements are allowed here ({}, explain), not '{first}'",
             READS.join(", ")
         ));
     }
-    // Plain EXPLAIN only plans a statement. ANALYZE executes it, including
-    // when supplied in the parenthesized option list.
+    // Only a plan request may wrap a read. Allow one output FORMAT option,
+    // so unknown or quoted options cannot silently enable execution.
     if first == "explain" {
-        let mut words = bare
-            .split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ','))
-            .filter(|word| !word.is_empty());
-        words.next();
-        for word in words {
-            if READS.iter().any(|read| word.eq_ignore_ascii_case(read)) {
-                break;
+        let mut query = bare.trim_start()[first.len()..].trim_start();
+        if let Some(options) = query.strip_prefix('(') {
+            let Some((options, rest)) = options.split_once(')') else {
+                return refuse("unterminated EXPLAIN options");
+            };
+            let mut words = options.split_whitespace();
+            let key = words.next().unwrap_or_default();
+            let format = words.next().unwrap_or_default();
+            if !key.eq_ignore_ascii_case("format")
+                || format.is_empty()
+                || !format.chars().all(|c| c.is_ascii_alphabetic())
+                || words.next().is_some()
+            {
+                return refuse("only FORMAT is supported by EXPLAIN, not EXPLAIN ANALYZE");
             }
-            if word.eq_ignore_ascii_case("analyze") || word.eq_ignore_ascii_case("analyse") {
-                return refuse("EXPLAIN ANALYZE executes the statement and is not allowed");
-            }
+            query = rest;
+        }
+        let statement = query.split_whitespace().next().unwrap_or_default();
+        if !READS
+            .iter()
+            .any(|kind| statement.eq_ignore_ascii_case(kind))
+        {
+            return refuse("expected a read after EXPLAIN, not EXPLAIN ANALYZE");
         }
     }
     Ok(())

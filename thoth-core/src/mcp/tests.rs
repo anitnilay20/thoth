@@ -212,6 +212,8 @@ fn only_read_only_statements_reach_the_engine() {
     for sql in [
         "EXPLAIN ANALYZE SELECT 1",
         "EXPLAIN (ANALYZE) SELECT 1",
+        r#"EXPLAIN ("analyze") SELECT 1"#,
+        "EXPLAIN /* outer /* inner */ SELECT */ ANALYZE SELECT 1",
         "explain /* plan */ (format json, AnAlYzE) select 1",
     ] {
         let error = run(sql.to_string()).unwrap_err();
@@ -251,6 +253,7 @@ fn only_read_only_statements_reach_the_engine() {
         format!("WITH t AS (SELECT * FROM {alias}) SELECT * FROM t"),
         format!("DESCRIBE SELECT * FROM {alias}"),
         format!("EXPLAIN SELECT * FROM {alias}"),
+        format!("EXPLAIN /* outer /* inner */ note */ SELECT * FROM {alias}"),
         format!("EXPLAIN (FORMAT JSON) SELECT 'analyze' FROM {alias}"),
         format!("SELECT 'a;b' AS s FROM {alias}"),
     ] {

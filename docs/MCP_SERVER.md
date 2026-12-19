@@ -210,7 +210,7 @@ Returns the total number of top-level records.
 
 ### query_file
 
-Run one read-only SQL statement against an open file. Use the table alias returned by `open_file` in the SQL and pass the handle separately. To inspect a query plan, use plain `EXPLAIN`. Thoth rejects `EXPLAIN ANALYZE` because it executes the statement.
+Run one read-only SQL statement against an open file. Use the table alias returned by `open_file` in the SQL and pass the handle separately. To inspect a read query’s plan, use plain `EXPLAIN` or specify an output format, such as `EXPLAIN (FORMAT JSON) SELECT * FROM logs`. Thoth rejects `EXPLAIN ANALYZE` because it executes the statement.
 
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
