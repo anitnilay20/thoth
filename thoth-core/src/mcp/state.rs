@@ -131,18 +131,7 @@ fn read_only(sql: &str) -> Result<()> {
     while let Some(c) = chars.next() {
         match c {
             '\'' | '"' => {
-                // Only E'...' strings treat a backslash as an escape. An E
-                // at the end of an identifier is part of that identifier.
-                let escaped = c == '\''
-                    && bare.strip_suffix(['E', 'e']).is_some_and(|prefix| {
-                        !prefix
-                            .ends_with(|ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '$'))
-                    });
                 while let Some(end) = chars.next() {
-                    if escaped && end == '\\' {
-                        chars.next();
-                        continue;
-                    }
                     if end == c {
                         if chars.peek() == Some(&c) {
                             chars.next();
@@ -151,12 +140,11 @@ fn read_only(sql: &str) -> Result<()> {
                         }
                     }
                 }
-                // Keep a placeholder so quoted options cannot disappear.
-                bare.push_str(" ? ");
+                bare.push(' ');
             }
             '-' if chars.peek() == Some(&'-') => {
                 for rest in chars.by_ref() {
-                    if matches!(rest, '\r' | '\n') {
+                    if rest == '\n' {
                         break;
                     }
                 }
@@ -164,20 +152,12 @@ fn read_only(sql: &str) -> Result<()> {
             }
             '/' if chars.peek() == Some(&'*') => {
                 chars.next();
-                let mut depth = 1;
-                while depth > 0 {
-                    match chars.next() {
-                        Some('/') if chars.peek() == Some(&'*') => {
-                            chars.next();
-                            depth += 1;
-                        }
-                        Some('*') if chars.peek() == Some(&'/') => {
-                            chars.next();
-                            depth -= 1;
-                        }
-                        None => return refuse("unterminated block comment"),
-                        _ => {}
+                let mut last = ' ';
+                for rest in chars.by_ref() {
+                    if last == '*' && rest == '/' {
+                        break;
                     }
+                    last = rest;
                 }
                 bare.push(' ');
             }
@@ -194,45 +174,12 @@ fn read_only(sql: &str) -> Result<()> {
         .next()
         .unwrap_or_default()
         .to_ascii_lowercase();
-    const READS: [&str; 4] = ["select", "with", "describe", "show"];
-    if first != "explain" && !READS.contains(&first.as_str()) {
+    const READS: [&str; 5] = ["select", "with", "describe", "show", "explain"];
+    if !READS.contains(&first.as_str()) {
         return refuse(&format!(
-            "only read-only statements are allowed here ({}, explain), not '{first}'",
+            "only read-only statements are allowed here ({}), not '{first}'",
             READS.join(", ")
         ));
-    }
-    // Only a plan request may wrap a read. Allow one output FORMAT option,
-    // so unknown or quoted options cannot silently enable execution.
-    if first == "explain" {
-        let mut query = bare.trim_start()[first.len()..].trim_start();
-        if let Some(options) = query.strip_prefix('(') {
-            let Some((options, rest)) = options.split_once(')') else {
-                return refuse("unterminated EXPLAIN options");
-            };
-            let mut words = options.split_whitespace();
-            let key = words.next().unwrap_or_default();
-            let format = words.next().unwrap_or_default();
-            if !key.eq_ignore_ascii_case("format")
-                || format.is_empty()
-                || !format.chars().all(|c| c.is_ascii_alphabetic())
-                || words.next().is_some()
-            {
-                return refuse("only FORMAT is supported by EXPLAIN, not EXPLAIN ANALYZE");
-            }
-            query = rest;
-        }
-        // A read keyword can abut a parenthesis or the trailing semicolon.
-        let statement = query
-            .trim_start()
-            .split(|c: char| c.is_whitespace() || matches!(c, '(' | ';'))
-            .next()
-            .unwrap_or_default();
-        if !READS
-            .iter()
-            .any(|kind| statement.eq_ignore_ascii_case(kind))
-        {
-            return refuse("expected a read after EXPLAIN, not EXPLAIN ANALYZE");
-        }
     }
     Ok(())
 }

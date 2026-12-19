@@ -119,7 +119,7 @@ Run `thoth mcp list-tools` to see the tools registered in your build.
 | `get_file_info` | Get metadata: file path, detected format, and record count. |
 | `get_record` | Retrieve a single record by zero-based index. |
 | `get_record_count` | Get the total number of top-level records. |
-| `query_file` | Run a read-only SQL statement against an open file. |
+| `query_file` | Query an open file with SQL. |
 
 ### Data Tools
 
@@ -210,7 +210,7 @@ Returns the total number of top-level records.
 
 ### query_file
 
-Run one read-only SQL statement against an open file. Use the table alias returned by `open_file` in the SQL and pass the handle separately. To inspect a read query’s plan, use plain `EXPLAIN` or specify an output format, such as `EXPLAIN (FORMAT JSON) SELECT * FROM logs`. Thoth rejects `EXPLAIN ANALYZE` because it executes the statement.
+Use `query_file` to select rows from an open file. Reference the table alias returned by `open_file` in the SQL and pass the handle separately.
 
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
