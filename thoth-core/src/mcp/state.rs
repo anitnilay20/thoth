@@ -181,6 +181,22 @@ fn read_only(sql: &str) -> Result<()> {
             READS.join(", ")
         ));
     }
+    // Plain EXPLAIN only plans a statement. ANALYZE executes it, including
+    // when supplied in the parenthesized option list.
+    if first == "explain" {
+        let mut words = bare
+            .split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ','))
+            .filter(|word| !word.is_empty());
+        words.next();
+        for word in words {
+            if READS.iter().any(|read| word.eq_ignore_ascii_case(read)) {
+                break;
+            }
+            if word.eq_ignore_ascii_case("analyze") || word.eq_ignore_ascii_case("analyse") {
+                return refuse("EXPLAIN ANALYZE executes the statement and is not allowed");
+            }
+        }
+    }
     Ok(())
 }
 

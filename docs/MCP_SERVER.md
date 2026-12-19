@@ -210,7 +210,7 @@ Returns the total number of top-level records.
 
 ### query_file
 
-Run one read-only SQL statement against an open file. Use the table alias returned by `open_file` in the SQL and pass the handle separately.
+Run one read-only SQL statement against an open file. Use the table alias returned by `open_file` in the SQL and pass the handle separately. To inspect a query plan, use plain `EXPLAIN`. Thoth rejects `EXPLAIN ANALYZE` because it executes the statement.
 
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
@@ -344,6 +344,8 @@ RUST_LOG=debug thoth mcp serve
 ---
 
 ## Usage Examples
+
+The first two examples use `thoth-ui/tests/fixtures/ndjson/simple.ndjson` from the repository. Relative paths start at the MCP server’s working directory. Start the server from the repository root or pass the fixture’s absolute path to `open_file`.
 
 ### Example 1: Open a File and Read a Record
 
@@ -486,7 +488,7 @@ The result has `row_count` equal to 1 and `rows` equal to `[{"id":3,"status":"fa
 
 ### Query returns no rows
 
-Check the result’s `error` field first. Use the alias from `open_file` and try `SELECT * FROM <alias> LIMIT 1` with that alias to inspect the column names and values before adding a filter.
+Check the result’s `error` field first. Try one row before adding a filter. If `open_file` returns the alias `order`, run `SELECT * FROM "order" LIMIT 1`. Enclose the alias in double quotes and double any embedded double quote. For example, `a"b` becomes `"a""b"` in SQL.
 
 ---
 

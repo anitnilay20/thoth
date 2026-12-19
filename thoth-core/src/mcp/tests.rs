@@ -209,6 +209,15 @@ fn only_read_only_statements_reach_the_engine() {
             .expect("handle resolves")
     };
 
+    for sql in [
+        "EXPLAIN ANALYZE SELECT 1",
+        "EXPLAIN (ANALYZE) SELECT 1",
+        "explain /* plan */ (format json, AnAlYzE) select 1",
+    ] {
+        let error = run(sql.to_string()).unwrap_err();
+        assert!(error.to_string().contains("EXPLAIN ANALYZE"), "{error}");
+    }
+
     // Somewhere writable on every platform, so "the COPY did not happen" is
     // an assertion rather than an accident of where /tmp is.
     let scratch = tempfile::tempdir().expect("scratch dir");
@@ -241,6 +250,8 @@ fn only_read_only_statements_reach_the_engine() {
         format!("SELECT * FROM {alias};"),
         format!("WITH t AS (SELECT * FROM {alias}) SELECT * FROM t"),
         format!("DESCRIBE SELECT * FROM {alias}"),
+        format!("EXPLAIN SELECT * FROM {alias}"),
+        format!("EXPLAIN (FORMAT JSON) SELECT 'analyze' FROM {alias}"),
         format!("SELECT 'a;b' AS s FROM {alias}"),
     ] {
         assert!(run(fine.clone()).is_ok(), "{fine:?} was refused");
