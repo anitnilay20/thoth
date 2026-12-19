@@ -1,6 +1,6 @@
 //! MCP (Model Context Protocol) server for Thoth.
 //!
-//! Exposes Thoth's file-loading, search, and data-inspection capabilities
+//! Exposes Thoth's file-loading, SQL query, and data-inspection capabilities
 //! as MCP tools over a stdio JSON-RPC transport. This enables AI assistants
 //! (Claude, Copilot, Rovo, etc.) to open and query JSON/NDJSON files.
 
@@ -26,22 +26,14 @@ pub fn run_mcp_command(args: &[String]) -> anyhow::Result<()> {
             Ok(())
         }
         Some("list-tools") => {
-            // Quick diagnostic: print tool names to stderr
             eprintln!("Available MCP tools:");
-            eprintln!();
-            eprintln!("  Phase 1 — Core:");
-            eprintln!("  open_file        - Open a JSON/NDJSON file for inspection");
-            eprintln!("  close_file       - Close a previously opened file");
-            eprintln!("  get_file_info    - Get metadata about an open file");
-            eprintln!("  get_record       - Retrieve a record by index");
-            eprintln!("  get_record_count - Get the number of records in a file");
-            eprintln!("  search           - Search records by text or JSONPath");
-            eprintln!();
-            eprintln!("  Phase 2 — Data:");
-            eprintln!("  get_value_at_path - Extract a nested value using dot-notation path");
-            eprintln!("  extract_keys      - List unique keys across records");
-            eprintln!("  sample_records    - Return first/last/evenly-spaced sample of records");
-            eprintln!("  get_schema        - Infer JSON schema from record samples");
+            for tool in tools::ThothMcpServer::tool_router().list_all() {
+                eprintln!(
+                    "  {} - {}",
+                    tool.name,
+                    tool.description.as_deref().unwrap_or_default()
+                );
+            }
             Ok(())
         }
         _ => Err(anyhow::anyhow!(

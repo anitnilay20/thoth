@@ -13,9 +13,9 @@
 
 </div>
 
-Thoth includes a built-in [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that lets AI assistants — Claude, GitHub Copilot, Cursor, and others — open, search, and analyze JSON/NDJSON files through Thoth's high-performance engine.
+Thoth includes a built-in [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that lets AI assistants — Claude, GitHub Copilot, Cursor, and others — open data files, query them with SQL, and inspect individual records.
 
-The MCP server runs as a **headless subprocess** (no GUI) over a stdio JSON-RPC transport. It reuses Thoth's battle-tested file loaders, SIMD-accelerated search, and JSONPath engine — the same code that powers the desktop app.
+The MCP server runs as a **headless subprocess** (no GUI) over a stdio JSON-RPC transport. It uses Thoth's DuckDB-backed file engine.
 
 ---
 
@@ -102,24 +102,24 @@ args:    mcp serve
 
 Start a new session in your AI client and ask:
 
-> "Use thoth to open `data.ndjson`, show me the schema, and search for records containing 'error'"
+> "Use thoth to open `data.ndjson`, show me the schema, and use SQL to count records by status"
 
 ---
 
 ## Available Tools
 
-Thoth exposes **10 tools** organized into two groups:
+Run `thoth mcp list-tools` to see the tools registered in your build.
 
 ### Core Tools
 
 | Tool | Description |
 |------|-------------|
-| `open_file` | Open a JSON, NDJSON, or GeoJSON file. Returns a handle for subsequent operations. |
+| `open_file` | Open a data file and return its handle and SQL table alias. |
 | `close_file` | Close a previously opened file, freeing its resources. |
 | `get_file_info` | Get metadata: file path, detected format, and record count. |
 | `get_record` | Retrieve a single record by zero-based index. |
 | `get_record_count` | Get the total number of top-level records. |
-| `search` | Search records by text substring or JSONPath query. Auto-detects mode from query prefix (`$`). |
+| `query_file` | Run a read-only SQL statement against an open file. |
 
 ### Data Tools
 
@@ -144,9 +144,9 @@ Opens a file and returns a handle for use with other tools. Thoth automatically 
 |------|------|----------|-------------|
 | `path` | string | ✅ | Absolute or relative path to the file |
 
-**Returns:** `{ handle, path, file_type, record_count }`
+**Returns:** `{ handle, path, file_type, record_count, alias }`
 
-**Supported formats:**
+**JSON formats:**
 - **NDJSON** (`.ndjson`, `.jsonl`) — Newline-delimited JSON
 - **JSON Array** (`.json`) — Files containing a top-level array
 - **JSON Object** (`.json`, `.geojson`) — Files containing a single object
@@ -175,7 +175,7 @@ Returns metadata about an open file.
 |------|------|----------|-------------|
 | `handle` | string | ✅ | Handle returned by `open_file` |
 
-**Returns:** `{ handle, path, file_type, record_count }`
+**Returns:** `{ handle, path, file_type, record_count, alias }`
 
 ---
 
@@ -208,33 +208,17 @@ Returns the total number of top-level records.
 
 ---
 
-### search
+### query_file
 
-Search across all records using text or JSONPath.
-
-**Parameters:**
+Run one read-only SQL statement against an open file. Use the table alias returned by `open_file` in the SQL and pass the handle separately. To inspect a read query’s plan, use plain `EXPLAIN` or specify an output format, such as `EXPLAIN (FORMAT JSON) SELECT * FROM logs`. Thoth rejects `EXPLAIN ANALYZE` because it executes the statement.
 
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | `handle` | string | ✅ | Handle returned by `open_file` |
-| `query` | string | ✅ | Search query. Prefix with `$` for JSONPath (e.g. `$.user.name`) |
-| `mode` | string | | `"text"` or `"jsonpath"`. Auto-detected from query prefix if omitted |
-| `match_case` | boolean | | Case-sensitive matching. Default: `false` |
-| `max_results` | number | | Maximum results to return. Default: `50` |
+| `sql` | string | ✅ | SQL statement, for example `SELECT * FROM logs WHERE status = 'failed'` when the alias is `logs` |
+| `max_rows` | integer | | Maximum rows to return. Defaults to 100. |
 
-**Returns:** `{ total_matches, matches: [{ record_index, preview, match_path }], query, mode }`
-
-**Examples:**
-```text
-# Text search
-{ "handle": "file_1", "query": "error" }
-
-# JSONPath — find all records with a user.name field
-{ "handle": "file_1", "query": "$.user.name" }
-
-# JSONPath with filter
-{ "handle": "file_1", "query": "$.status = \"active\"" }
-```
+The result includes the file's `alias` and source `columns`, the query's `rows`, and the number of rows returned in `row_count`. Check `error` for a query failure.
 
 ---
 
@@ -315,14 +299,13 @@ Infer a JSON schema from the data.
 │                                                      │
 │  ┌─────────────┐  ┌──────────┐  ┌─────────────────┐ │
 │  │ ServerState  │  │  Tools   │  │  ServerHandler   │ │
-│  │ (file mgmt)  │  │ (10 ops) │  │ (rmcp + stdio)  │ │
+│  │ (file mgmt)  │  │ (router) │  │ (rmcp + stdio)  │ │
 │  └──────┬──────┘  └────┬─────┘  └─────────────────┘ │
 │         │              │                              │
 │  ┌──────▼──────────────▼────────────────────────────┐│
 │  │           Thoth Core (shared with GUI)            ││
 │  │                                                   ││
-│  │  File Loaders   Search Engine   JSONPath   Cache  ││
-│  │  (NDJSON,JSON)  (SIMD memmem)   Parser    (LRU)  ││
+│  │    File loaders      DuckDB SQL     Record window ││
 │  └───────────────────────────────────────────────────┘│
 └──────────────────────────────────────────────────────┘
 ```
@@ -331,7 +314,7 @@ Infer a JSON schema from the data.
 
 - **Early branching**: `thoth mcp serve` branches in `main()` **before** any GUI initialization. No windows open, no GPU context created.
 - **stdout discipline**: All diagnostic output goes to stderr. stdout is reserved exclusively for JSON-RPC messages.
-- **Shared core**: File loaders, search engine, JSONPath, and caching are identical to the GUI app — no duplication.
+- **Shared core**: The server uses the core file loaders and DuckDB query engine.
 - **Thread-safe state**: `ServerState` uses `Arc<Mutex<>>` for safe concurrent access to open files.
 - **Handle-based API**: Files are referenced by opaque handles (`file_1`, `file_2`, ...) rather than paths, enabling multiple open files and clean resource management.
 
@@ -362,15 +345,17 @@ RUST_LOG=debug thoth mcp serve
 
 ## Usage Examples
 
+The first two examples use `thoth-ui/tests/fixtures/ndjson/simple.ndjson` from the repository. Relative paths start at the MCP server’s working directory. Start the server from the repository root or pass the fixture’s absolute path to `open_file`.
+
 ### Example 1: Open a File and Read a Record
 
 **You ask:**
-> "Use thoth to open `tests/fixtures/ndjson/simple.ndjson` and tell me what's in record 3"
+> "Use thoth to open `thoth-ui/tests/fixtures/ndjson/simple.ndjson` and tell me what's in record 3"
 
 **What the AI does:**
 
 ```text
-→ Called open_file({ path: "tests/fixtures/ndjson/simple.ndjson" })
+→ Called open_file({ path: "thoth-ui/tests/fixtures/ndjson/simple.ndjson" })
 ← { file_type: "ndjson", handle: "file_1", path: "/full/path/to/simple.ndjson", record_count: 10 }
 
 → Called get_record({ handle: "file_1", index: 3 })
@@ -391,7 +376,7 @@ RUST_LOG=debug thoth mcp serve
 **What the AI does** (calls tools in parallel for efficiency):
 
 ```text
-→ Called open_file({ path: "tests/fixtures/ndjson/simple.ndjson" })
+→ Called open_file({ path: "thoth-ui/tests/fixtures/ndjson/simple.ndjson" })
 ← { file_type: "ndjson", handle: "file_1", record_count: 10 }
 
 → Called get_schema({ handle: "file_1" })
@@ -438,26 +423,32 @@ RUST_LOG=debug thoth mcp serve
 
 ---
 
-### Example 3: Search for Specific Data
+### Example 3: Query failed events
 
-**You ask:**
-> "Find all records where the status is 'failed'"
+Save these three lines as `logs.ndjson` in the server's working directory, or pass its absolute path to `open_file`.
 
-**What the AI does:**
+```jsonl
+{"id":1,"status":"ok"}
+{"id":2,"status":"failed"}
+{"id":3,"status":"failed"}
+```
 
-```text
-→ Called open_file({ path: "logs.ndjson" })
-← { handle: "file_1", file_type: "ndjson", record_count: 50000 }
+Send these `tools/call` parameters from an initialized MCP client. Open the file first.
 
-→ Called search({ handle: "file_1", query: "failed", max_results: 10 })
-← { total_matches: 147, matches: [
-     { record_index: 42, preview: "...status\":«failed»,..." },
-     { record_index: 891, preview: "...status\":«failed»,..." },
-     ...
-   ], mode: "text" }
+```json
+{"name":"open_file","arguments":{"path":"logs.ndjson"}}
+```
 
-→ Called get_record({ handle: "file_1", index: 42 })
-← { index: 42, record: "{ \"id\": 43, \"status\": \"failed\", \"error\": \"timeout\" }" }
+Read `handle` and `alias` from the result. This example assumes `file_1` and `logs`. Substitute the values your server returned. To retrieve the failed event with the highest ID, run the following query.
+
+```json
+{"name":"query_file","arguments":{"handle":"file_1","sql":"SELECT id, status FROM logs WHERE status = 'failed' ORDER BY id DESC","max_rows":1}}
+```
+
+The result has `row_count` equal to 1 and `rows` equal to `[{"id":3,"status":"failed"}]`. Close the handle when finished.
+
+```json
+{"name":"close_file","arguments":{"handle":"file_1"}}
 ```
 
 ---
@@ -470,10 +461,10 @@ RUST_LOG=debug thoth mcp serve
 3. `extract_keys` → see all fields
 4. `sample_records` (first + last) → see representative data
 
-**Search and drill down:**
-1. `open_file` → open the file
-2. `search` with text or JSONPath → find matching records
-3. `get_record` → retrieve full details of interesting matches
+**Filter records with SQL:**
+1. `open_file` → get the file handle and SQL alias
+2. `query_file` → select matching rows from that alias with a `WHERE` clause
+3. `close_file` → release the handle
 
 **Analyze nested structures:**
 1. `open_file` → open the file
@@ -493,12 +484,11 @@ RUST_LOG=debug thoth mcp serve
 
 1. Restart your AI client (MCP servers are loaded at session startup)
 2. Check the config file syntax — it must be valid JSON
-3. Verify `thoth mcp list-tools` shows all 10 tools
+3. Compare `thoth mcp list-tools` for the configured binary with the client’s `tools/list` response.
 
-### Search returns no results
+### Query returns no rows
 
-- Text search is case-insensitive by default. Set `match_case: true` for exact matching.
-- JSONPath queries must start with `$` (e.g. `$.user.name`, not `user.name`)
+Check the result’s `error` field first. Try one row before adding a filter. If `open_file` returns the alias `order`, run `SELECT * FROM "order" LIMIT 1`. Enclose the alias in double quotes and double any embedded double quote. For example, `a"b` becomes `"a""b"` in SQL.
 
 ---
 
@@ -508,10 +498,10 @@ RUST_LOG=debug thoth mcp serve
 
 ```bash
 # Run all MCP tests
-cargo test --lib mcp::tests
+cargo test -p thoth-core --lib mcp::
 
-# Run the full test suite (including MCP)
-cargo test
+# Run all core tests
+cargo test -p thoth-core
 ```
 
 ### Project Structure
@@ -521,8 +511,8 @@ thoth-core/src/mcp/
 ├── mod.rs       # Module entry point
 ├── server.rs    # Async server startup, stdio transport wiring
 ├── state.rs     # ServerState — thread-safe file handle management
-├── tools.rs     # 10 MCP tool definitions + schema inference
-└── tests.rs     # 40 comprehensive tests
+├── tools.rs     # Registered tool definitions + schema inference
+└── tests.rs     # MCP state tests
 ```
 
 

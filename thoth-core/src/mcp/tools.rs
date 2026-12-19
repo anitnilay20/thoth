@@ -217,7 +217,7 @@ pub struct GetSchemaResult {
 
 // ─── Tool implementations ────────────────────────────────────────────────────
 
-#[tool_router]
+#[tool_router(vis = "pub(super)")]
 impl ThothMcpServer {
     #[tool(
         name = "open_file",
@@ -336,7 +336,7 @@ impl ThothMcpServer {
 
     #[tool(
         name = "query_file",
-        description = "Run a read-only SQL query against an open file. SELECT / WITH / DESCRIBE / SHOW / EXPLAIN only, one statement at a time. Supports WHERE, ORDER BY, GROUP BY, aggregates and window functions. Reference the file by the alias returned here or by open_file."
+        description = "Run a read-only SQL query against an open file. SELECT / WITH / DESCRIBE / SHOW / plan-only EXPLAIN, one statement at a time. Supports WHERE, ORDER BY, GROUP BY, aggregates and window functions. Reference the file by the alias returned here or by open_file."
     )]
     fn query_file(&self, Parameters(params): Parameters<QueryFileParams>) -> Json<QueryFileResult> {
         let max_rows = params.max_rows.unwrap_or(100);
