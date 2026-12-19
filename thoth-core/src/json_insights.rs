@@ -230,6 +230,7 @@ pub fn nl_to_sql(table: &str, question: &str, known_columns: &[String]) -> Strin
     let quoted_table = format!("\"{}\"", table.replace('"', "\"\""));
 
     let mut limit = 100usize;
+    let mut order_by = String::new();
     let words: Vec<&str> = q.split_whitespace().collect();
     for (i, w) in words.iter().enumerate() {
         if (w.eq_ignore_ascii_case("top") || w.eq_ignore_ascii_case("limit"))
@@ -237,6 +238,21 @@ pub fn nl_to_sql(table: &str, question: &str, known_columns: &[String]) -> Strin
             && let Ok(n) = words[i + 1].parse::<usize>()
         {
             limit = n;
+            if w.eq_ignore_ascii_case("top")
+                && let [by, field, ..] = &words[i + 2..]
+                && by.eq_ignore_ascii_case("by")
+            {
+                let resolve = |field: &str| {
+                    known_columns
+                        .iter()
+                        .find(|name| name.eq_ignore_ascii_case(field))
+                };
+                if let Some(column) =
+                    resolve(field).or_else(|| resolve(field.trim_end_matches(['?', '.', ','])))
+                {
+                    order_by = format!(" ORDER BY \"{}\" DESC", column.replace('"', "\"\""));
+                }
+            }
         }
     }
 
@@ -247,6 +263,8 @@ pub fn nl_to_sql(table: &str, question: &str, known_columns: &[String]) -> Strin
         }
         return format!("SELECT COUNT(*) AS count FROM {quoted_table}");
     }
+
+    let suffix = format!("{order_by} LIMIT {limit}");
 
     // "from <Value>" pattern (e.g. "show me all users from California")
     if let Some(idx) = lower.find(" from ") {
@@ -269,7 +287,7 @@ pub fn nl_to_sql(table: &str, question: &str, known_columns: &[String]) -> Strin
             if let Some(col) = loc_col {
                 let escaped = val.replace('\'', "''");
                 return format!(
-                    "SELECT * FROM {quoted_table} WHERE \"{}\" = '{escaped}' LIMIT {limit}",
+                    "SELECT * FROM {quoted_table} WHERE \"{}\" = '{escaped}'{suffix}",
                     col.replace('"', "\"\"")
                 );
             }
@@ -277,10 +295,10 @@ pub fn nl_to_sql(table: &str, question: &str, known_columns: &[String]) -> Strin
     }
 
     if let Some(cond) = extract_where_clause(q, known_columns) {
-        return format!("SELECT * FROM {quoted_table} WHERE {cond} LIMIT {limit}");
+        return format!("SELECT * FROM {quoted_table} WHERE {cond}{suffix}");
     }
 
-    format!("SELECT * FROM {quoted_table} LIMIT {limit}")
+    format!("SELECT * FROM {quoted_table}{suffix}")
 }
 
 fn extract_where_clause(q: &str, known_columns: &[String]) -> Option<String> {
@@ -361,6 +379,58 @@ mod tests {
         assert_eq!(
             sql2,
             r#"SELECT COUNT(*) AS count FROM "orders" WHERE "total" > 100"#
+        );
+    }
+
+    #[test]
+    fn top_by_returns_the_highest_scores_before_limiting() {
+        let db = duckdb::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE players (score INTEGER);
+             INSERT INTO players VALUES (12), (35), (98), (70);",
+        )
+        .unwrap();
+
+        let sql = nl_to_sql("players", "top 2 by score", &["score".into()]);
+        let mut stmt = db.prepare(&sql).unwrap();
+        let scores = stmt
+            .query_map([], |row| row.get::<_, i32>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(scores, [98, 70]);
+    }
+
+    #[test]
+    fn top_by_orders_filtered_results_using_known_column_names() {
+        let cols = vec!["Score".into(), "team".into(), "state".into()];
+        assert_eq!(
+            nl_to_sql("players", "TOP 2 BY score where team is red", &cols),
+            r#"SELECT * FROM "players" WHERE "team" = 'red' ORDER BY "Score" DESC LIMIT 2"#
+        );
+        assert_eq!(
+            nl_to_sql("players", "top 3 by score from California", &cols),
+            r#"SELECT * FROM "players" WHERE "state" = 'California' ORDER BY "Score" DESC LIMIT 3"#
+        );
+        assert_eq!(
+            nl_to_sql("players", "top 2 by missing", &cols),
+            r#"SELECT * FROM "players" LIMIT 2"#
+        );
+        assert_eq!(
+            nl_to_sql("players", "limit 2", &cols),
+            r#"SELECT * FROM "players" LIMIT 2"#
+        );
+        assert_eq!(
+            nl_to_sql("players", "top 2 by a\"b?", &["a\"b".into()]),
+            r#"SELECT * FROM "players" ORDER BY "a""b" DESC LIMIT 2"#
+        );
+        assert_eq!(
+            nl_to_sql(
+                "players",
+                "top 2 by rating?",
+                &["rating".into(), "rating?".into()]
+            ),
+            r#"SELECT * FROM "players" ORDER BY "rating?" DESC LIMIT 2"#
         );
     }
 }
