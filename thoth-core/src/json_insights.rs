@@ -232,22 +232,40 @@ pub fn nl_to_sql(table: &str, question: &str, known_columns: &[String]) -> Strin
     let mut limit = 100usize;
     let mut order_by = String::new();
     let words: Vec<&str> = q.split_whitespace().collect();
-    let mut location = words
-        .iter()
-        .position(|w| w.eq_ignore_ascii_case("from"))
-        .map(|i| i + 1..words.len());
+    let mut location = None;
+    let mut comparison = None;
+    let mut rest = q;
     for (i, w) in words.iter().enumerate() {
+        // Track byte offsets in the original question so location literals keep their spacing.
+        let offset = q.len() - rest.len();
+        rest = rest[w.len()..].trim_start();
+        if w.eq_ignore_ascii_case("from") && location.is_none() {
+            location = Some(q.len() - rest.len()..q.len());
+        }
+        if w.eq_ignore_ascii_case("where") && comparison.is_none() {
+            comparison = Some(i + 1);
+            if let Some(range) = &mut location {
+                range.end = range.end.min(offset);
+            }
+        }
         if (w.eq_ignore_ascii_case("top") || w.eq_ignore_ascii_case("limit"))
             && i + 1 < words.len()
             && let Ok(n) = words[i + 1].parse::<usize>()
         {
-            limit = n;
-            // Only a numeric clause ends the location. "Round Top" is a valid name.
             if let Some(range) = &mut location
-                && range.contains(&i)
+                && range.contains(&offset)
             {
-                range.end = i;
+                // Keep numeric phrases such as "Top 5 Ranch" inside a location.
+                if offset == range.start
+                    || words.get(i + 2).is_some_and(|next| {
+                        !next.eq_ignore_ascii_case("by") && !next.eq_ignore_ascii_case("where")
+                    })
+                {
+                    continue;
+                }
+                range.end = offset;
             }
+            limit = n;
             if w.eq_ignore_ascii_case("top")
                 && let [by, field, ..] = &words[i + 2..]
                 && by.eq_ignore_ascii_case("by")
@@ -269,53 +287,46 @@ pub fn nl_to_sql(table: &str, question: &str, known_columns: &[String]) -> Strin
         }
     }
 
-    // Count intent
+    let mut filters = Vec::new();
+    if let Some(range) = location
+        && let Some(cond) = location_filter(&q[range], known_columns)
+    {
+        filters.push(cond);
+    }
+    if (comparison.is_some() || filters.is_empty())
+        && let Some(cond) = extract_where_clause(&words[comparison.unwrap_or(0)..], known_columns)
+    {
+        filters.push(cond);
+    }
+    let predicate = if filters.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", filters.join(" AND "))
+    };
     if lower.starts_with("count") || lower.contains("how many") {
-        if let Some(cond) = extract_where_clause(q, known_columns) {
-            return format!("SELECT COUNT(*) AS count FROM {quoted_table} WHERE {cond}");
-        }
-        return format!("SELECT COUNT(*) AS count FROM {quoted_table}");
+        return format!("SELECT COUNT(*) AS count FROM {quoted_table}{predicate}");
     }
-
-    let suffix = format!("{order_by} LIMIT {limit}");
-
-    // "from <Value>" pattern (e.g. "show me all users from California")
-    if let Some(range) = location {
-        let value = words[range].join(" ");
-        let val = value
-            .trim_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != ' ')
-            .trim();
-        if !val.is_empty() {
-            let loc_col = known_columns
-                .iter()
-                .find(|c| {
-                    let cl = c.to_lowercase();
-                    cl == "state"
-                        || cl == "city"
-                        || cl == "country"
-                        || cl == "region"
-                        || cl == "location"
-                })
-                .map(|s| s.as_str());
-            if let Some(col) = loc_col {
-                let escaped = val.replace('\'', "''");
-                return format!(
-                    "SELECT * FROM {quoted_table} WHERE \"{}\" = '{escaped}'{suffix}",
-                    col.replace('"', "\"\"")
-                );
-            }
-        }
-    }
-
-    if let Some(cond) = extract_where_clause(q, known_columns) {
-        return format!("SELECT * FROM {quoted_table} WHERE {cond}{suffix}");
-    }
-
-    format!("SELECT * FROM {quoted_table}{suffix}")
+    format!("SELECT * FROM {quoted_table}{predicate}{order_by} LIMIT {limit}")
 }
 
-fn extract_where_clause(q: &str, known_columns: &[String]) -> Option<String> {
-    let tokens: Vec<&str> = q.split_whitespace().collect();
+fn location_filter(value: &str, known_columns: &[String]) -> Option<String> {
+    let value = value
+        .trim()
+        .trim_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != ' ')
+        .trim();
+    if value.is_empty() {
+        return None;
+    }
+    let column = known_columns.iter().find(|column| {
+        ["state", "city", "country", "region", "location"]
+            .iter()
+            .any(|name| column.eq_ignore_ascii_case(name))
+    })?;
+    let escaped = value.replace('\'', "''");
+    Some(format!("\"{}\" = '{escaped}'", column.replace('"', "\"\"")))
+}
+
+fn extract_where_clause(tokens: &[&str], known_columns: &[String]) -> Option<String> {
     for i in 0..tokens.len() {
         let col = known_columns.iter().find(|c| {
             c.eq_ignore_ascii_case(
@@ -440,6 +451,65 @@ mod tests {
         assert_eq!(
             nl_to_sql("users", "users from Round Top", &cols),
             r#"SELECT * FROM "users" WHERE "state" = 'Round Top' LIMIT 100"#
+        );
+    }
+
+    #[test]
+    fn location_preserves_original_spacing() {
+        let cols = vec!["city".into(), "score".into()];
+        assert_eq!(
+            nl_to_sql("users", "users from 'New  York'", &cols),
+            r#"SELECT * FROM "users" WHERE "city" = 'New  York' LIMIT 100"#
+        );
+        assert_eq!(
+            nl_to_sql("users", "users from São  Paulo top 2 by score", &cols),
+            r#"SELECT * FROM "users" WHERE "city" = 'São  Paulo' ORDER BY "score" DESC LIMIT 2"#
+        );
+    }
+
+    #[test]
+    fn a_number_in_a_location_does_not_set_a_limit() {
+        let cols = vec!["city".into(), "score".into()];
+        assert_eq!(
+            nl_to_sql("users", "users from Top 5 Ranch", &cols),
+            r#"SELECT * FROM "users" WHERE "city" = 'Top 5 Ranch' LIMIT 100"#
+        );
+        assert_eq!(
+            nl_to_sql("users", "top 2 by score from Top 5 Ranch", &cols),
+            r#"SELECT * FROM "users" WHERE "city" = 'Top 5 Ranch' ORDER BY "score" DESC LIMIT 2"#
+        );
+    }
+
+    #[test]
+    fn location_and_comparison_both_filter_before_ranking() {
+        let cols = vec!["state".into(), "score".into(), "team".into()];
+        assert_eq!(
+            nl_to_sql("users", "show users from California where score > 5", &cols),
+            r#"SELECT * FROM "users" WHERE "state" = 'California' AND "score" > 5 LIMIT 100"#
+        );
+        assert_eq!(
+            nl_to_sql(
+                "users",
+                "users from California limit 3 where team is red",
+                &cols
+            ),
+            r#"SELECT * FROM "users" WHERE "state" = 'California' AND "team" = 'red' LIMIT 3"#
+        );
+        assert_eq!(
+            nl_to_sql(
+                "users",
+                "users from California where team is red top 2 by score",
+                &cols
+            ),
+            r#"SELECT * FROM "users" WHERE "state" = 'California' AND "team" = 'red' ORDER BY "score" DESC LIMIT 2"#
+        );
+        assert_eq!(
+            nl_to_sql(
+                "users",
+                "count users from California where score > 5",
+                &cols
+            ),
+            r#"SELECT COUNT(*) AS count FROM "users" WHERE "state" = 'California' AND "score" > 5"#
         );
     }
 
