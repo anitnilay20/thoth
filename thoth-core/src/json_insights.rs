@@ -232,17 +232,30 @@ pub fn nl_to_sql(table: &str, question: &str, known_columns: &[String]) -> Strin
     let mut limit = 100usize;
     let mut order_by = String::new();
     let words: Vec<&str> = q.split_whitespace().collect();
+    let mut location = words
+        .iter()
+        .position(|w| w.eq_ignore_ascii_case("from"))
+        .map(|i| i + 1..words.len());
     for (i, w) in words.iter().enumerate() {
         if (w.eq_ignore_ascii_case("top") || w.eq_ignore_ascii_case("limit"))
             && i + 1 < words.len()
             && let Ok(n) = words[i + 1].parse::<usize>()
         {
             limit = n;
+            // Only a numeric clause ends the location. "Round Top" is a valid name.
+            if let Some(range) = &mut location
+                && range.contains(&i)
+            {
+                range.end = i;
+            }
             if w.eq_ignore_ascii_case("top")
                 && let [by, field, ..] = &words[i + 2..]
                 && by.eq_ignore_ascii_case("by")
             {
                 let resolve = |field: &str| {
+                    if field.is_empty() {
+                        return None;
+                    }
                     known_columns
                         .iter()
                         .find(|name| name.eq_ignore_ascii_case(field))
@@ -267,9 +280,9 @@ pub fn nl_to_sql(table: &str, question: &str, known_columns: &[String]) -> Strin
     let suffix = format!("{order_by} LIMIT {limit}");
 
     // "from <Value>" pattern (e.g. "show me all users from California")
-    if let Some(idx) = lower.find(" from ") {
-        let val = q[idx + 6..]
-            .trim()
+    if let Some(range) = location {
+        let value = words[range].join(" ");
+        let val = value
             .trim_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != ' ')
             .trim();
         if !val.is_empty() {
@@ -399,6 +412,35 @@ mod tests {
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
         assert_eq!(scores, [98, 70]);
+    }
+
+    #[test]
+    fn top_by_never_resolves_punctuation_to_an_empty_column() {
+        assert_eq!(
+            nl_to_sql("players", "top 2 by ?", &["".into(), "score".into()]),
+            r#"SELECT * FROM "players" LIMIT 2"#
+        );
+        assert_eq!(
+            nl_to_sql("players", "top 2 by ?", &["".into(), "?".into()]),
+            r#"SELECT * FROM "players" ORDER BY "?" DESC LIMIT 2"#
+        );
+    }
+
+    #[test]
+    fn location_ends_before_a_trailing_top_or_limit_clause() {
+        let cols = vec!["state".into(), "score".into()];
+        assert_eq!(
+            nl_to_sql("users", "users from California top 3 by score", &cols),
+            r#"SELECT * FROM "users" WHERE "state" = 'California' ORDER BY "score" DESC LIMIT 3"#
+        );
+        assert_eq!(
+            nl_to_sql("users", "users from New York, LIMIT 2", &cols),
+            r#"SELECT * FROM "users" WHERE "state" = 'New York' LIMIT 2"#
+        );
+        assert_eq!(
+            nl_to_sql("users", "users from Round Top", &cols),
+            r#"SELECT * FROM "users" WHERE "state" = 'Round Top' LIMIT 100"#
+        );
     }
 
     #[test]
