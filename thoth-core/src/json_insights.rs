@@ -233,26 +233,28 @@ pub fn nl_to_sql(table: &str, question: &str, known_columns: &[String]) -> Strin
     let words = question_words(q);
     let mut location = None;
     let mut comparison = None;
+    let mut terms = Vec::new();
+    let mut ranking_end = 0;
     let mut rest = q;
     for (i, w) in words.iter().enumerate() {
         // Track byte offsets in the original question so location literals keep their spacing.
         let offset = q.len() - rest.len();
         rest = rest[w.len()..].trim_start();
+        // A matched column such as "Total From Sales" is a single identifier.
+        if i < ranking_end {
+            continue;
+        }
+        terms.push(*w);
         if w.eq_ignore_ascii_case("from") && location.is_none() {
             location = Some(q.len() - rest.len()..q.len());
         }
         if w.eq_ignore_ascii_case("where") && comparison.is_none() {
-            comparison = Some(i + 1);
+            comparison = Some(terms.len());
             if let Some(range) = &mut location {
                 range.end = range.end.min(offset);
             }
         }
-        if (w.eq_ignore_ascii_case("top") || w.eq_ignore_ascii_case("limit"))
-            && i + 1 < words.len()
-            && let Ok(n) = words[i + 1]
-                .trim_end_matches(['?', '.', ','])
-                .parse::<usize>()
-        {
+        if let Some(n) = query_limit(&words[i..]) {
             let tail = &words[i + 2..];
             let has_unit = tail.first().is_some_and(|word| {
                 [
@@ -282,8 +284,9 @@ pub fn nl_to_sql(table: &str, question: &str, known_columns: &[String]) -> Strin
             if w.eq_ignore_ascii_case("top")
                 && let [by, fields @ ..] = &tail[usize::from(has_unit)..]
                 && by.eq_ignore_ascii_case("by")
-                && let Some(column) = ranking_column(fields, known_columns)
+                && let Some((column, consumed)) = ranking_column(fields, known_columns)
             {
+                ranking_end = words.len() - fields.len() + consumed;
                 order_by = format!(" ORDER BY \"{}\" DESC", column.replace('"', "\"\""));
             }
         }
@@ -296,7 +299,7 @@ pub fn nl_to_sql(table: &str, question: &str, known_columns: &[String]) -> Strin
         filters.push(cond);
     }
     if (comparison.is_some() || filters.is_empty())
-        && let Some(cond) = extract_where_clause(&words[comparison.unwrap_or(0)..], known_columns)
+        && let Some(cond) = extract_where_clause(&terms[comparison.unwrap_or(0)..], known_columns)
     {
         filters.push(cond);
     }
@@ -308,7 +311,7 @@ pub fn nl_to_sql(table: &str, question: &str, known_columns: &[String]) -> Strin
     if words
         .first()
         .is_some_and(|w| w.eq_ignore_ascii_case("count"))
-        || words
+        || terms
             .windows(2)
             .any(|w| w[0].eq_ignore_ascii_case("how") && w[1].eq_ignore_ascii_case("many"))
     {
@@ -318,64 +321,75 @@ pub fn nl_to_sql(table: &str, question: &str, known_columns: &[String]) -> Strin
 }
 
 // Keep quoted phrases intact so words inside a literal cannot start a clause.
-fn question_words(q: &str) -> Vec<&str> {
+fn question_words(mut q: &str) -> Vec<&str> {
     let mut words = Vec::new();
-    let mut start = 0;
-    let mut quote = None;
-    for (i, c) in q.char_indices() {
-        if let Some(delimiter) = quote {
-            if c == delimiter
-                && q[i + c.len_utf8()..]
+    while let Some(first) = q.chars().next() {
+        // An unmatched apostrophe (Rock 'n Roll) must not swallow later clauses.
+        let mut start = 0;
+        if matches!(first, '\'' | '"') {
+            for (i, _) in q.match_indices(first).skip(1) {
+                let end = i + first.len_utf8();
+                if q[end..]
                     .chars()
                     .next()
-                    .is_none_or(|next| next.is_whitespace() || matches!(next, ',' | '.' | '?'))
-            {
-                quote = None;
+                    .is_none_or(|c| c.is_whitespace() || matches!(c, ',' | '.' | '?'))
+                {
+                    start = end;
+                    break;
+                }
+                // A new quoted value can follow an unmatched apostrophe.
+                if q[..i].ends_with(char::is_whitespace) {
+                    break;
+                }
             }
-        } else if c.is_whitespace() {
-            if start < i {
-                words.push(&q[start..i]);
-            }
-            start = i + c.len_utf8();
-        } else if i == start && matches!(c, '\'' | '"') {
-            quote = Some(c);
         }
-    }
-    if start < q.len() {
-        words.push(&q[start..]);
+        let end = q[start..]
+            .find(char::is_whitespace)
+            .map_or(q.len(), |i| start + i);
+        words.push(&q[..end]);
+        q = q[end..].trim_start();
     }
     words
 }
 
-fn ranking_column<'a>(words: &[&str], columns: &'a [String]) -> Option<&'a str> {
-    let end = (1..words.len())
-        .find(|&i| {
-            let word = words[i];
-            word.eq_ignore_ascii_case("from")
-                || word.eq_ignore_ascii_case("where")
-                || ((word.eq_ignore_ascii_case("limit") || word.eq_ignore_ascii_case("top"))
-                    && words.get(i + 1).is_some_and(|n| n.parse::<usize>().is_ok()))
-        })
-        .unwrap_or(words.len());
-    let field = words[..end].join(" ");
-    // Try the longest name first. A literal "rating?" takes precedence over "rating".
+fn query_limit(words: &[&str]) -> Option<usize> {
+    let [keyword, value, ..] = words else {
+        return None;
+    };
+    if keyword.eq_ignore_ascii_case("top") || keyword.eq_ignore_ascii_case("limit") {
+        value.trim_end_matches(['?', '.', ',']).parse().ok()
+    } else {
+        None
+    }
+}
+
+fn ranking_column<'a>(words: &[&str], columns: &'a [String]) -> Option<(&'a str, usize)> {
     let resolve = |name: &str| {
         columns
             .iter()
             .find(|col| !col.is_empty() && col.eq_ignore_ascii_case(name))
     };
-    let mut candidate = field.as_str();
-    while !candidate.is_empty() {
-        let trimmed = candidate.trim_end_matches(['?', '.', ',']);
-        if let Some(column) = resolve(candidate).or_else(|| resolve(trimmed)) {
-            return Some(column);
+    let mut best = None;
+    let mut field = String::new();
+    let max_len = columns.iter().map(String::len).max()?;
+    for (i, word) in words.iter().enumerate() {
+        if i > 0 {
+            if query_limit(&words[i..]).is_some() || field.len() >= max_len {
+                break;
+            }
+            field.push(' ');
         }
-        if let Some(name) = unquote(trimmed) {
-            return resolve(name).map(String::as_str);
+        field.push_str(word);
+        let trimmed = field.trim_end_matches(['?', '.', ',']);
+        if let Some(column) = resolve(&field).or_else(|| resolve(trimmed)) {
+            best = Some((column.as_str(), i + 1));
+        } else if i == 0
+            && let Some(name) = unquote(trimmed)
+        {
+            return resolve(name).map(|column| (column.as_str(), 1));
         }
-        candidate = candidate.rsplit_once(' ')?.0;
     }
-    None
+    best
 }
 
 fn unquote(value: &str) -> Option<&str> {
@@ -639,6 +653,58 @@ mod tests {
             nl_to_sql("players", "top 2 by unknown field", &cols),
             r#"SELECT * FROM "players" LIMIT 2"#
         );
+    }
+
+    #[test]
+    fn unmatched_apostrophe_does_not_hide_the_ranking_clause() {
+        let cols = vec!["city".into(), "score".into()];
+        assert_eq!(
+            nl_to_sql("users", "users from Rock 'n Roll top 2 by score", &cols),
+            r#"SELECT * FROM "users" WHERE "city" = 'Rock ''n Roll' ORDER BY "score" DESC LIMIT 2"#
+        );
+        assert_eq!(
+            nl_to_sql(
+                "users",
+                "users from Rock 'n Roll where team is 'red' top 2 by score",
+                &["city".into(), "team".into(), "score".into()]
+            ),
+            r#"SELECT * FROM "users" WHERE "city" = 'Rock ''n Roll' AND "team" = 'red' ORDER BY "score" DESC LIMIT 2"#
+        );
+    }
+
+    #[test]
+    fn ranking_consumes_clause_words_in_a_known_column() {
+        let cols = vec![
+            "total".into(),
+            "Total From Sales".into(),
+            "state".into(),
+            "Score Where Team Is Red".into(),
+            "team".into(),
+        ];
+        assert_eq!(
+            nl_to_sql("users", "top 2 by Total From Sales", &cols),
+            r#"SELECT * FROM "users" ORDER BY "Total From Sales" DESC LIMIT 2"#
+        );
+        assert_eq!(
+            nl_to_sql("users", "top 2 by Total From Sales from California", &cols),
+            r#"SELECT * FROM "users" WHERE "state" = 'California' ORDER BY "Total From Sales" DESC LIMIT 2"#
+        );
+        assert_eq!(
+            nl_to_sql("users", "top 2 by score where team is red", &cols),
+            r#"SELECT * FROM "users" ORDER BY "Score Where Team Is Red" DESC LIMIT 2"#
+        );
+    }
+
+    #[test]
+    fn punctuated_limit_ends_the_ranking_field() {
+        let cols = vec!["score limit".into(), "score".into()];
+        for n in ["2", "2.", "2?", "2,"] {
+            let question = format!("top 5 by score limit {n}");
+            assert_eq!(
+                nl_to_sql("users", &question, &cols),
+                r#"SELECT * FROM "users" ORDER BY "score" DESC LIMIT 2"#
+            );
+        }
     }
 
     #[test]
