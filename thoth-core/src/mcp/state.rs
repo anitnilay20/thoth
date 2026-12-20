@@ -127,17 +127,17 @@ fn read_only(sql: &str) -> Result<()> {
     // Strip comments and string literals before looking at the shape of it, so
     // neither a `--` nor a quoted `;` can hide a second statement.
     let mut bare = String::with_capacity(sql.len());
-    let mut chars = sql.chars().peekable();
+    let identifier_char = |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '$');
+    let mut chars = sql.chars();
     while let Some(c) = chars.next() {
         match c {
             '\'' | '"' => {
                 // Only E'...' strings treat a backslash as an escape. An E
                 // at the end of an identifier is part of that identifier.
                 let escaped = c == '\''
-                    && bare.strip_suffix(['E', 'e']).is_some_and(|prefix| {
-                        !prefix
-                            .ends_with(|ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '$'))
-                    });
+                    && bare
+                        .strip_suffix(['E', 'e'])
+                        .is_some_and(|prefix| !prefix.ends_with(identifier_char));
                 while let Some(end) = chars.next() {
                     if escaped && end == '\\' {
                         chars.next();
@@ -147,11 +147,14 @@ fn read_only(sql: &str) -> Result<()> {
                         // DuckDB continues an escape string across whitespace.
                         // Scan each following segment in the same escape mode.
                         if escaped {
-                            while chars.peek().is_some_and(char::is_ascii_whitespace) {
+                            while chars
+                                .as_str()
+                                .starts_with(|ch: char| ch.is_ascii_whitespace())
+                            {
                                 chars.next();
                             }
                         }
-                        if chars.peek() == Some(&c) {
+                        if chars.as_str().starts_with(c) {
                             chars.next();
                         } else {
                             break;
@@ -161,7 +164,28 @@ fn read_only(sql: &str) -> Result<()> {
                 // Keep a placeholder so quoted options cannot disappear.
                 bare.push_str(" ? ");
             }
-            '-' if chars.peek() == Some(&'-') => {
+            '$' if !bare.ends_with(identifier_char) => {
+                // Only a matching delimiter ends a dollar-quoted literal.
+                // A lone $ or a parameter like $1 or $name has no second $.
+                let rest = chars.as_str();
+                let end = rest
+                    .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                    .unwrap_or(rest.len());
+                let (tag, suffix) = rest.split_at(end);
+                if let Some(body) = suffix.strip_prefix('$')
+                    && !tag.starts_with(|ch: char| ch.is_ascii_digit())
+                {
+                    let delimiter = format!("${tag}$");
+                    let Some((_, after)) = body.split_once(&delimiter) else {
+                        return refuse("unterminated dollar-quoted string");
+                    };
+                    chars = after.chars();
+                    bare.push_str(" ? ");
+                } else {
+                    bare.push('$');
+                }
+            }
+            '-' if chars.as_str().starts_with('-') => {
                 for rest in chars.by_ref() {
                     if matches!(rest, '\r' | '\n') {
                         break;
@@ -169,16 +193,16 @@ fn read_only(sql: &str) -> Result<()> {
                 }
                 bare.push(' ');
             }
-            '/' if chars.peek() == Some(&'*') => {
+            '/' if chars.as_str().starts_with('*') => {
                 chars.next();
                 let mut depth = 1;
                 while depth > 0 {
                     match chars.next() {
-                        Some('/') if chars.peek() == Some(&'*') => {
+                        Some('/') if chars.as_str().starts_with('*') => {
                             chars.next();
                             depth += 1;
                         }
-                        Some('*') if chars.peek() == Some(&'/') => {
+                        Some('*') if chars.as_str().starts_with('/') => {
                             chars.next();
                             depth -= 1;
                         }
@@ -212,7 +236,20 @@ fn read_only(sql: &str) -> Result<()> {
     // so unknown or quoted options cannot silently enable execution.
     if first == "explain" {
         let mut query = bare.trim_start()[first.len()..].trim_start();
-        if let Some(options) = query.strip_prefix('(') {
+        // Parentheses can enclose the query itself, with or without FORMAT.
+        let starts_read = |text: &str| {
+            let statement = text
+                .trim_start_matches(|c: char| c.is_whitespace() || c == '(')
+                .split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ';'))
+                .next()
+                .unwrap_or_default();
+            READS
+                .iter()
+                .any(|kind| statement.eq_ignore_ascii_case(kind))
+        };
+        if let Some(options) = query.strip_prefix('(')
+            && !starts_read(query)
+        {
             let Some((options, rest)) = options.split_once(')') else {
                 return refuse("unterminated EXPLAIN options");
             };
@@ -228,16 +265,7 @@ fn read_only(sql: &str) -> Result<()> {
             }
             query = rest;
         }
-        // A read keyword can abut a parenthesis or the trailing semicolon.
-        let statement = query
-            .trim_start()
-            .split(|c: char| c.is_whitespace() || matches!(c, '(' | ';'))
-            .next()
-            .unwrap_or_default();
-        if !READS
-            .iter()
-            .any(|kind| statement.eq_ignore_ascii_case(kind))
-        {
+        if !starts_read(query) {
             return refuse("expected a read after EXPLAIN, not EXPLAIN ANALYZE");
         }
     }

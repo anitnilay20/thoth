@@ -221,6 +221,18 @@ fn only_read_only_statements_reach_the_engine() {
         assert!(error.to_string().contains("EXPLAIN ANALYZE"), "{error}");
     }
 
+    for delimiter in ["$$", "$tag_1$"] {
+        let literal = format!("{delimiter}it's a ; string{delimiter}");
+        let read = format!("SELECT {literal} AS s");
+        assert!(run(read.clone()).is_ok(), "{read:?} was refused");
+
+        let error = run(format!("SELECT {literal}; SELECT 2")).unwrap_err();
+        assert!(error.to_string().contains("only one statement"), "{error}");
+
+        let error = run(format!("SELECT {delimiter}unfinished")).unwrap_err();
+        assert!(error.to_string().contains("unterminated dollar"), "{error}");
+    }
+
     // An escaped quote belongs to the string, but the closing quote
     // still ends it before the second SELECT.
     for prefix in ["E", "E'first'\n", "e'first'\r", "E'first'\r\n"] {
@@ -265,6 +277,8 @@ fn only_read_only_statements_reach_the_engine() {
         format!("WITH t AS (SELECT * FROM {alias}) SELECT * FROM t"),
         format!("DESCRIBE SELECT * FROM {alias}"),
         format!("EXPLAIN SELECT * FROM {alias}"),
+        "EXPLAIN (SELECT 1)".to_string(),
+        "EXPLAIN (FORMAT JSON) (SELECT 1)".to_string(),
         "EXPLAIN SHOW;".to_string(),
         "EXPLAIN DESCRIBE(SELECT 1)".to_string(),
         "EXPLAIN -- plan\rSELECT 1".to_string(),
