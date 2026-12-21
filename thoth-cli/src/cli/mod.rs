@@ -289,7 +289,7 @@ fn command(schemas: &[CliSchema]) -> Command {
                 .arg(
                     Arg::new("query")
                         .required(true)
-                        .help("Search query (supports phrases, AND/OR, -term, field:term)"),
+                        .help(r#"Search query (supports phrases, AND/OR, -term, field:term, field:"quoted phrase")"#),
                 )
                 .arg(
                     Arg::new("limit")

@@ -62,6 +62,7 @@ enum QueryClause {
     Phrase {
         field: Option<String>,
         phrase: String,
+        negated: bool,
     },
     NegatedTerm {
         field: Option<String>,
@@ -150,7 +151,7 @@ impl FtsIndex {
     ///   * bare terms (`connection refused`)
     ///   * `AND` / `OR` operators
     ///   * negated terms (`-debug`)
-    ///   * quoted phrases (`"connection refused"`)
+    ///   * quoted phrases (`"connection refused"`, `msg:"disk full"`, `-msg:"disk full"`)
     ///   * field-scoped terms (`host:prod`, `level:error`)
     pub fn search(&self, query: &str, limit: usize) -> Vec<FtsHit> {
         let parsed = parse_query(query);
@@ -199,7 +200,11 @@ impl FtsIndex {
                             None => set,
                         });
                     }
-                    QueryClause::Phrase { field, phrase } => {
+                    QueryClause::Phrase {
+                        field,
+                        phrase,
+                        negated,
+                    } => {
                         let phrase_lower = phrase.to_lowercase();
                         let words = tokenize_plain(&phrase_lower);
                         if words.is_empty() {
@@ -211,16 +216,24 @@ impl FtsIndex {
                             None => words[0].clone(),
                         };
                         let Some(list) = self.postings.get(&first_key) else {
+                            if *negated {
+                                continue;
+                            }
                             candidates = Some(HashSet::new());
                             break;
                         };
+                        let matches = list.iter().filter_map(|&(doc_id, _)| {
+                            matches_phrase(&self.docs[doc_id].text, field.as_deref(), &phrase_lower)
+                                .then_some(doc_id)
+                        });
+                        if *negated {
+                            excluded.extend(matches);
+                            continue;
+                        }
                         let mut set = HashSet::new();
-                        for &(doc_id, _) in list {
-                            let doc_lower = self.docs[doc_id].text.to_lowercase();
-                            if doc_lower.contains(&phrase_lower) {
-                                set.insert(doc_id);
-                                *group_scores.entry(doc_id).or_insert(0.0) += 2.0;
-                            }
+                        for doc_id in matches {
+                            set.insert(doc_id);
+                            *group_scores.entry(doc_id).or_insert(0.0) += 2.0;
                         }
                         candidates = Some(match candidates {
                             Some(prev) => prev.intersection(&set).copied().collect(),
@@ -284,48 +297,58 @@ fn parse_query(raw: &str) -> ParsedQuery {
             chars.next();
             continue;
         }
-        if ch == '"' {
+        let negated = ch == '-';
+        if negated {
             chars.next();
-            let mut phrase = String::new();
-            for c in chars.by_ref() {
-                if c == '"' {
-                    break;
-                }
-                phrase.push(c);
-            }
-            if !phrase.trim().is_empty() {
-                groups.last_mut().unwrap().push(QueryClause::Phrase {
-                    field: None,
-                    phrase,
-                });
-            }
-            continue;
         }
-
+        // Read the optional field prefix before consuming the entire quoted value.
         let mut token = String::new();
         while let Some(&c) = chars.peek() {
-            if c.is_whitespace() {
+            if c.is_whitespace() || (c == '"' && (token.is_empty() || token.ends_with(':'))) {
                 break;
             }
             token.push(c);
             chars.next();
         }
+        if chars.peek() == Some(&'"') {
+            chars.next();
+            let mut phrase = String::new();
+            while let Some(c) = chars.next() {
+                if c == '"' {
+                    break;
+                }
+                if c == '\\'
+                    && let Some(escaped) = chars.next_if(|c| matches!(c, '"' | '\\'))
+                {
+                    phrase.push(escaped);
+                } else {
+                    phrase.push(c);
+                }
+            }
+            if !phrase.trim().is_empty() {
+                groups.last_mut().unwrap().push(QueryClause::Phrase {
+                    field: token
+                        .strip_suffix(':')
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_ascii_lowercase),
+                    phrase,
+                    negated,
+                });
+            }
+            continue;
+        }
 
-        if token == "OR" {
+        if !negated && token == "OR" {
             if !groups.last().unwrap().is_empty() {
                 groups.push(Vec::new());
             }
             continue;
         }
-        if token == "AND" {
+        if !negated && token == "AND" {
             continue;
         }
 
-        if let Some(rest) = token.strip_prefix('-') {
-            if let Some(clause) = parse_single_token(rest, true) {
-                groups.last_mut().unwrap().push(clause);
-            }
-        } else if let Some(clause) = parse_single_token(&token, false) {
+        if let Some(clause) = parse_single_token(&token, negated) {
             groups.last_mut().unwrap().push(clause);
         }
     }
@@ -373,6 +396,30 @@ fn tokenize_plain(text: &str) -> Vec<String> {
         .collect()
 }
 
+fn scalar_text(value: Value) -> Option<String> {
+    match value {
+        Value::String(s) => Some(s),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+fn matches_phrase(text: &str, field: Option<&str>, phrase_lower: &str) -> bool {
+    let Some(field) = field else {
+        return text.to_lowercase().contains(phrase_lower);
+    };
+    // The posting only establishes that the first word occurs in this field.
+    // Check the full phrase in the same decoded value, never in a sibling field.
+    let Ok(Value::Object(map)) = serde_json::from_str(text) else {
+        return false;
+    };
+    map.into_iter().any(|(key, value)| {
+        key.eq_ignore_ascii_case(field)
+            && scalar_text(value).is_some_and(|s| s.to_lowercase().contains(phrase_lower))
+    })
+}
+
 fn extract_index_tokens(text: &str) -> Vec<String> {
     let mut out = tokenize_plain(text);
     // If the line is a JSON object, also emit `field:term` tokens for field-scoped queries.
@@ -381,11 +428,8 @@ fn extract_index_tokens(text: &str) -> Vec<String> {
     {
         for (k, v) in map {
             let field = k.to_ascii_lowercase();
-            let val_str = match v {
-                Value::String(s) => s,
-                Value::Number(n) => n.to_string(),
-                Value::Bool(b) => b.to_string(),
-                _ => continue,
+            let Some(val_str) = scalar_text(v) else {
+                continue;
             };
             for tok in tokenize_plain(&val_str) {
                 out.push(format!("{field}:{tok}"));
@@ -480,6 +524,73 @@ mod tests {
 
         let neg_hits = idx.search("connection -staging", 10);
         assert!(neg_hits.iter().all(|h| h.line_number != 2));
+    }
+
+    #[test]
+    fn field_phrases_must_match_in_order_in_the_same_json_value() {
+        let index = FtsIndex::from_lines([
+            (1, r#"{"msg":"connection timeout","detail":"refused"}"#),
+            (
+                2,
+                r#"{"msg":"connection lost","detail":"connection refused"}"#,
+            ),
+            (3, r#"{"MSG":"TCP connection refused on port 80"}"#),
+            (4, r#"{"msg":"refused connection"}"#),
+            (5, r#"{"msg":"connection was refused"}"#),
+        ]);
+        let hits = index.search(r#"msg:"Connection Refused""#, 10);
+        assert_eq!(hits.iter().map(|h| h.line_number).collect::<Vec<_>>(), [3]);
+    }
+
+    #[test]
+    fn field_phrases_keep_operators_and_json_escapes_in_the_value() {
+        let index = FtsIndex::from_lines([
+            (1, r#"{"msg":"red OR blue","level":"info"}"#),
+            (2, r#"{"msg":"blue","level":"info"}"#),
+            (3, r#"{"msg":"red OR blue","level":"debug"}"#),
+            (4, r#"{"msg":"red\u0020OR blue","level":"info"}"#),
+        ]);
+        let hits = index.search(r#"msg:"red OR blue" AND level:info"#, 10);
+        assert_eq!(
+            hits.iter().map(|h| h.line_number).collect::<Vec<_>>(),
+            [1, 4]
+        );
+    }
+
+    #[test]
+    fn quoted_field_values_handle_escaped_quotes_and_absent_exclusions() {
+        let index = FtsIndex::from_lines([
+            (1, r#"{"msg":"said \"try again\"","code":404}"#),
+            (2, r#"{"msg":"said try again","code":500}"#),
+        ]);
+        let hits = index.search(r#"msg:"said \"try again\"" -msg:"missing word""#, 10);
+        assert_eq!(hits.iter().map(|h| h.line_number).collect::<Vec<_>>(), [1]);
+        assert_eq!(index.search(r#"code:"404""#, 10).len(), 1);
+    }
+
+    #[test]
+    fn negated_phrases_exclude_only_full_matches_in_their_group() {
+        let index = FtsIndex::from_lines([
+            (1, r#"{"msg":"disk full","level":"error"}"#),
+            (
+                2,
+                r#"{"msg":"disk busy","level":"error","detail":"disk full"}"#,
+            ),
+            (3, r#"{"msg":"disk full","level":"notice"}"#),
+        ]);
+        for query in [
+            r#"-msg:"disk full" error OR notice"#,
+            r#"error -msg:"disk full" OR notice"#,
+        ] {
+            let mut lines: Vec<_> = index
+                .search(query, 10)
+                .iter()
+                .map(|h| h.line_number)
+                .collect();
+            lines.sort_unstable();
+            assert_eq!(lines, [2, 3], "{query}");
+        }
+        assert!(index.search(r#"error -"disk full""#, 10).is_empty());
     }
 
     #[test]
