@@ -4,7 +4,12 @@
 //! Parquet, Excel, Arrow, Avro, SQLite) into `json`, `ndjson`, `csv`, or
 //! `parquet` — optionally filtered/shaped by a SQL `SELECT` query.
 
+use std::collections::HashMap;
+use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+
+use same_file::Handle;
 
 use crate::error::{Result, ThothError};
 use crate::file::loaders::FileLoader;
@@ -54,9 +59,80 @@ fn quote_sql_path(path: &Path) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
+fn duplicate_output(path: &Path) -> ThothError {
+    ThothError::FileWriteError {
+        path: path.to_owned(),
+        reason: "multiple inputs would write the same output. Rename one or convert separately"
+            .into(),
+    }
+}
+
+// Compare file identities, not just path spellings. An existing output may
+// refer to another input (or output) through a symlink or a hard link.
+fn check_existing<'a>(
+    inputs: impl IntoIterator<Item = &'a Path>,
+    outputs: impl IntoIterator<Item = &'a Path>,
+) -> Result<()> {
+    let mut existing = HashMap::new();
+    for output in outputs {
+        match output.symlink_metadata() {
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => {
+                return Err(ThothError::FileWriteError {
+                    path: output.to_owned(),
+                    reason: e.to_string(),
+                });
+            }
+            Ok(_) => {}
+        }
+        // Opening a FIFO just to compare identities can block indefinitely.
+        if !output.is_file() {
+            return Err(ThothError::FileWriteError {
+                path: output.to_owned(),
+                reason: "the destination is not a regular file".into(),
+            });
+        }
+        let handle = Handle::from_path(output).map_err(|e| ThothError::FileWriteError {
+            path: output.to_owned(),
+            reason: e.to_string(),
+        })?;
+        if existing.insert(handle, output).is_some() {
+            return Err(duplicate_output(output));
+        }
+    }
+    if !existing.is_empty() {
+        for input in inputs {
+            let handle = Handle::from_path(input).map_err(|e| ThothError::FileReadError {
+                path: input.to_owned(),
+                reason: e.to_string(),
+            })?;
+            if let Some(&output) = existing.get(&handle) {
+                return Err(ThothError::FileWriteError {
+                    path: output.to_owned(),
+                    reason: format!(
+                        "would overwrite input '{}'. Choose a different output directory",
+                        input.display()
+                    ),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Convert `input` to `output` in `format`, optionally running `sql` (which
 /// can reference the primary table alias `data`) instead of `SELECT * FROM data`.
 pub fn convert_file(
+    input: &Path,
+    output: &Path,
+    format: ExportFormat,
+    sql: Option<&str>,
+) -> Result<()> {
+    check_existing([input], [output])?;
+    write_export(input, output, format, sql)
+}
+
+fn write_export(
     input: &Path,
     output: &Path,
     format: ExportFormat,
@@ -81,30 +157,53 @@ pub fn convert_file(
     if let Some(parent) = output.parent()
         && !parent.as_os_str().is_empty()
     {
-        std::fs::create_dir_all(parent)?;
+        fs::create_dir_all(parent)?;
     }
     db.query(&copy_stmt)?;
     Ok(())
 }
 
 /// Batch-convert multiple `inputs` into `out_dir` using `format`, returning
-/// the list of written output paths.
+/// the list of written output paths. Reject input and output collisions
+/// before writing the first export.
 pub fn convert_batch(
     inputs: &[PathBuf],
     out_dir: &Path,
     format: ExportFormat,
     sql: Option<&str>,
 ) -> Result<Vec<PathBuf>> {
-    std::fs::create_dir_all(out_dir)?;
+    fs::create_dir_all(out_dir)?;
     let mut outputs = Vec::with_capacity(inputs.len());
+    // Let the destination filesystem decide whether names like A.json and
+    // a.json collide, even when neither file exists yet.
+    let names = (inputs.len() > 1)
+        .then(|| tempfile::tempdir_in(out_dir))
+        .transpose()?;
     for input in inputs {
         let stem = input
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("output");
-        let out_path = out_dir.join(format!("{stem}.{}", format.extension()));
-        convert_file(input, &out_path, format, sql)?;
-        outputs.push(out_path);
+        let name = format!("{stem}.{}", format.extension());
+        let output = out_dir.join(&name);
+        if let Some(names) = &names {
+            fs::File::create_new(names.path().join(&name)).map_err(|e| {
+                if e.kind() == ErrorKind::AlreadyExists {
+                    duplicate_output(&output)
+                } else {
+                    e.into()
+                }
+            })?;
+        }
+        outputs.push(output);
+    }
+    drop(names);
+    check_existing(
+        inputs.iter().map(PathBuf::as_path),
+        outputs.iter().map(PathBuf::as_path),
+    )?;
+    for (input, output) in inputs.iter().zip(&outputs) {
+        write_export(input, output, format, sql)?;
     }
     Ok(outputs)
 }
@@ -141,6 +240,93 @@ mod tests {
         let pq_out = dir.path().join("out.parquet");
         convert_file(src.path(), &pq_out, ExportFormat::Parquet, None).unwrap();
         assert!(std::fs::metadata(&pq_out).unwrap().len() > 0);
+    }
+
+    #[test]
+    fn batch_rejects_duplicate_destinations_before_writing_any_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first.csv");
+        let left = dir.path().join("left/report.csv");
+        let right = dir.path().join("right/report.csv");
+        let out = dir.path().join("out");
+        for (path, id) in [(&first, 1), (&left, 2), (&right, 3)] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, format!("id,name\n{id},example\n")).unwrap();
+        }
+        let result = convert_batch(&[first, left, right], &out, ExportFormat::Json, None);
+        assert!(!out.join("first.json").exists(), "{result:?}");
+        assert!(!out.join("report.json").exists());
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("report.json"), "{error}");
+    }
+
+    #[test]
+    fn batch_follows_the_destination_filesystems_case_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let upper = dir.path().join("A.csv");
+        let lower = dir.path().join("a.ndjson");
+        fs::write(&upper, "id,name\n1,ada\n").unwrap();
+        fs::write(&lower, "{\"id\":2,\"name\":\"linus\"}\n").unwrap();
+        let case_sensitive = !dir.path().join("a.csv").exists();
+        let result = convert_batch(&[upper, lower], dir.path(), ExportFormat::Json, None);
+        if case_sensitive {
+            let outputs = result.unwrap();
+            assert!(fs::read_to_string(&outputs[0]).unwrap().contains("ada"));
+            assert!(fs::read_to_string(&outputs[1]).unwrap().contains("linus"));
+        } else {
+            assert!(result.unwrap_err().to_string().contains("a.json"));
+            assert!(!dir.path().join("A.json").exists());
+        }
+    }
+
+    #[test]
+    fn conversion_never_replaces_its_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("report.csv");
+        let original = "id,name\n1,ada\n2,linus\n";
+        std::fs::write(&input, original).unwrap();
+        let sql = Some("SELECT name FROM data");
+        let result = convert_file(
+            &input,
+            &dir.path().join("./report.csv"),
+            ExportFormat::Csv,
+            sql,
+        );
+        assert_eq!(std::fs::read_to_string(&input).unwrap(), original);
+        assert!(result.unwrap_err().to_string().contains("report.csv"));
+    }
+
+    #[test]
+    fn batch_rejects_an_output_linked_to_another_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first.csv");
+        let second = dir.path().join("second.csv");
+        std::fs::write(&first, "id,name\n1,ada\n").unwrap();
+        let original = "id,name\n2,linus\n";
+        std::fs::write(&second, original).unwrap();
+        std::fs::hard_link(&second, dir.path().join("first.json")).unwrap();
+
+        let result = convert_batch(
+            &[first, second.clone()],
+            dir.path(),
+            ExportFormat::Json,
+            None,
+        );
+        assert_eq!(std::fs::read_to_string(second).unwrap(), original);
+        assert!(result.unwrap_err().to_string().contains("first.json"));
+        assert!(!dir.path().join("second.json").exists());
+    }
+
+    #[test]
+    fn distinct_output_can_still_be_refreshed() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("report.csv");
+        let output = dir.path().join("report.json");
+        fs::write(&input, "id,name\n1,ada\n").unwrap();
+        fs::write(&output, "old contents").unwrap();
+        let paths = convert_batch(&[input], dir.path(), ExportFormat::Json, None).unwrap();
+        assert_eq!(paths, [output.clone()]);
+        assert!(fs::read_to_string(output).unwrap().contains("ada"));
     }
 
     #[test]

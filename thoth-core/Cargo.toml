@@ -22,6 +22,7 @@ dirs = "5.0"
 anyhow = "1.0"
 rayon = "1.11.0"
 memchr = "2.7"
+same-file = "1"
 self_update = { version = "0.41", features = [
   "archive-tar",
   "archive-zip",
