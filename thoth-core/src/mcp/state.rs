@@ -127,37 +127,88 @@ fn read_only(sql: &str) -> Result<()> {
     // Strip comments and string literals before looking at the shape of it, so
     // neither a `--` nor a quoted `;` can hide a second statement.
     let mut bare = String::with_capacity(sql.len());
-    let mut chars = sql.chars().peekable();
+    let identifier_char = |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '$');
+    let mut chars = sql.chars();
     while let Some(c) = chars.next() {
         match c {
             '\'' | '"' => {
+                // Only E'...' strings treat a backslash as an escape. An E
+                // at the end of an identifier is part of that identifier.
+                let escaped = c == '\''
+                    && bare
+                        .strip_suffix(['E', 'e'])
+                        .is_some_and(|prefix| !prefix.ends_with(identifier_char));
                 while let Some(end) = chars.next() {
+                    if escaped && end == '\\' {
+                        chars.next();
+                        continue;
+                    }
                     if end == c {
-                        if chars.peek() == Some(&c) {
+                        // DuckDB continues an escape string across whitespace.
+                        // Scan each following segment in the same escape mode.
+                        if escaped {
+                            while chars
+                                .as_str()
+                                .starts_with(|ch: char| ch.is_ascii_whitespace())
+                            {
+                                chars.next();
+                            }
+                        }
+                        if chars.as_str().starts_with(c) {
                             chars.next();
                         } else {
                             break;
                         }
                     }
                 }
-                bare.push(' ');
+                // Keep a placeholder so quoted options cannot disappear.
+                bare.push_str(" ? ");
             }
-            '-' if chars.peek() == Some(&'-') => {
+            '$' if !bare.ends_with(identifier_char) => {
+                // Only a matching delimiter ends a dollar-quoted literal.
+                // A lone $ or a parameter like $1 or $name has no second $.
+                let rest = chars.as_str();
+                let end = rest
+                    .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                    .unwrap_or(rest.len());
+                let (tag, suffix) = rest.split_at(end);
+                if let Some(body) = suffix.strip_prefix('$')
+                    && !tag.starts_with(|ch: char| ch.is_ascii_digit())
+                {
+                    let delimiter = format!("${tag}$");
+                    let Some((_, after)) = body.split_once(&delimiter) else {
+                        return refuse("unterminated dollar-quoted string");
+                    };
+                    chars = after.chars();
+                    bare.push_str(" ? ");
+                } else {
+                    bare.push('$');
+                }
+            }
+            '-' if chars.as_str().starts_with('-') => {
                 for rest in chars.by_ref() {
-                    if rest == '\n' {
+                    if matches!(rest, '\r' | '\n') {
                         break;
                     }
                 }
                 bare.push(' ');
             }
-            '/' if chars.peek() == Some(&'*') => {
+            '/' if chars.as_str().starts_with('*') => {
                 chars.next();
-                let mut last = ' ';
-                for rest in chars.by_ref() {
-                    if last == '*' && rest == '/' {
-                        break;
+                let mut depth = 1;
+                while depth > 0 {
+                    match chars.next() {
+                        Some('/') if chars.as_str().starts_with('*') => {
+                            chars.next();
+                            depth += 1;
+                        }
+                        Some('*') if chars.as_str().starts_with('/') => {
+                            chars.next();
+                            depth -= 1;
+                        }
+                        None => return refuse("unterminated block comment"),
+                        _ => {}
                     }
-                    last = rest;
                 }
                 bare.push(' ');
             }
@@ -174,12 +225,49 @@ fn read_only(sql: &str) -> Result<()> {
         .next()
         .unwrap_or_default()
         .to_ascii_lowercase();
-    const READS: [&str; 5] = ["select", "with", "describe", "show", "explain"];
-    if !READS.contains(&first.as_str()) {
+    const READS: [&str; 4] = ["select", "with", "describe", "show"];
+    if first != "explain" && !READS.contains(&first.as_str()) {
         return refuse(&format!(
-            "only read-only statements are allowed here ({}), not '{first}'",
+            "only read-only statements are allowed here ({}, explain), not '{first}'",
             READS.join(", ")
         ));
+    }
+    // Only a plan request may wrap a read. Allow one output FORMAT option,
+    // so unknown or quoted options cannot silently enable execution.
+    if first == "explain" {
+        let mut query = bare.trim_start()[first.len()..].trim_start();
+        // Parentheses can enclose the query itself, with or without FORMAT.
+        let starts_read = |text: &str| {
+            let statement = text
+                .trim_start_matches(|c: char| c.is_whitespace() || c == '(')
+                .split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ';'))
+                .next()
+                .unwrap_or_default();
+            READS
+                .iter()
+                .any(|kind| statement.eq_ignore_ascii_case(kind))
+        };
+        if let Some(options) = query.strip_prefix('(')
+            && !starts_read(query)
+        {
+            let Some((options, rest)) = options.split_once(')') else {
+                return refuse("unterminated EXPLAIN options");
+            };
+            let mut words = options.split_whitespace();
+            let key = words.next().unwrap_or_default();
+            let format = words.next().unwrap_or_default();
+            if !key.eq_ignore_ascii_case("format")
+                || format.is_empty()
+                || !format.chars().all(|c| c.is_ascii_alphabetic())
+                || words.next().is_some()
+            {
+                return refuse("only FORMAT is supported by EXPLAIN, not EXPLAIN ANALYZE");
+            }
+            query = rest;
+        }
+        if !starts_read(query) {
+            return refuse("expected a read after EXPLAIN, not EXPLAIN ANALYZE");
+        }
     }
     Ok(())
 }
