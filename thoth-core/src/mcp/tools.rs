@@ -217,7 +217,7 @@ pub struct GetSchemaResult {
 
 // ─── Tool implementations ────────────────────────────────────────────────────
 
-#[tool_router]
+#[tool_router(vis = "pub(super)")]
 impl ThothMcpServer {
     #[tool(
         name = "open_file",

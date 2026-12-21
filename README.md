@@ -31,7 +31,7 @@ Thoth is a high-performance, native desktop workspace for exploring your data. I
 - **Database Explorer**: Connect to PostgreSQL & MySQL, browse schemas and tables, run SQL with query plans, and view results in a typed grid (via the Seshat plugin)
 - **More Data Sources**: Load CSV files and call REST APIs through bundled plugins
 - **WASM Plugin System**: Extend Thoth with sandboxed WebAssembly plugins — data sources, viewers, and sidebar panels authored with the `thoth-plugin-sdk`
-- **MCP Server**: Expose Thoth's loaders, search, and JSONPath to AI assistants (Claude, Cursor, and more) over the Model Context Protocol
+- **MCP Server**: Expose Thoth's file inspection and SQL query tools to AI assistants (Claude, Cursor, and more) over the Model Context Protocol
 - **Themes & Custom Fonts**: Catppuccin light/dark built in, installable theme plugins, and a live system-font picker
 - **Multi-Window & Tabs**: Open multiple windows and tabs to compare data across files and sources
 - **Keyboard Shortcuts**: Comprehensive, fully customizable shortcuts ([see all shortcuts](docs/KEYBOARD_SHORTCUTS.md))
