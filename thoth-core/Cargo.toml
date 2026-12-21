@@ -72,5 +72,8 @@ opendal = { version = "0.59", features = [
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.5"
 
+[target.'cfg(not(unix))'.dependencies]
+same-file = "1"
+
 [dev-dependencies]
 proptest = "1.5"
