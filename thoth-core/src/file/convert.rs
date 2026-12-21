@@ -9,8 +9,6 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use same_file::Handle;
-
 use crate::error::{Result, ThothError};
 use crate::file::loaders::FileLoader;
 use crate::file::loaders::duck_db::DuckdbConnection;
@@ -67,8 +65,22 @@ fn duplicate_output(path: &Path) -> ThothError {
     }
 }
 
-// Compare file identities, not just path spellings. An existing output may
-// refer to another input (or output) through a symlink or a hard link.
+// On Unix, metadata follows symlinks and identifies hard links without keeping
+// a descriptor open for every existing output in a large batch.
+#[cfg(unix)]
+fn file_identity(path: &Path) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+
+    let metadata = path.metadata()?;
+    Ok((metadata.dev(), metadata.ino()))
+}
+
+// Windows file indices are only guaranteed to be stable while the files are open.
+#[cfg(not(unix))]
+fn file_identity(path: &Path) -> std::io::Result<same_file::Handle> {
+    same_file::Handle::from_path(path)
+}
+
 fn check_existing<'a>(
     inputs: impl IntoIterator<Item = &'a Path>,
     outputs: impl IntoIterator<Item = &'a Path>,
@@ -85,28 +97,27 @@ fn check_existing<'a>(
             }
             Ok(_) => {}
         }
-        // Opening a FIFO just to compare identities can block indefinitely.
         if !output.is_file() {
             return Err(ThothError::FileWriteError {
                 path: output.to_owned(),
                 reason: "the destination is not a regular file".into(),
             });
         }
-        let handle = Handle::from_path(output).map_err(|e| ThothError::FileWriteError {
+        let identity = file_identity(output).map_err(|e| ThothError::FileWriteError {
             path: output.to_owned(),
             reason: e.to_string(),
         })?;
-        if existing.insert(handle, output).is_some() {
+        if existing.insert(identity, output).is_some() {
             return Err(duplicate_output(output));
         }
     }
     if !existing.is_empty() {
         for input in inputs {
-            let handle = Handle::from_path(input).map_err(|e| ThothError::FileReadError {
+            let identity = file_identity(input).map_err(|e| ThothError::FileReadError {
                 path: input.to_owned(),
                 reason: e.to_string(),
             })?;
-            if let Some(&output) = existing.get(&handle) {
+            if let Some(&output) = existing.get(&identity) {
                 return Err(ThothError::FileWriteError {
                     path: output.to_owned(),
                     reason: format!(
@@ -315,6 +326,29 @@ mod tests {
         assert_eq!(std::fs::read_to_string(second).unwrap(), original);
         assert!(result.unwrap_err().to_string().contains("first.json"));
         assert!(!dir.path().join("second.json").exists());
+    }
+
+    #[test]
+    fn large_refresh_checks_every_destination_for_aliases() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("source.csv");
+        fs::write(&input, "id\n1\n").unwrap();
+        let mut outputs: Vec<_> = (0..128)
+            .map(|i| dir.path().join(format!("report-{i}.json")))
+            .collect();
+        for path in &outputs {
+            fs::write(path, "[]").unwrap();
+        }
+        let check = |outputs: &[PathBuf]| {
+            check_existing([input.as_path()], outputs.iter().map(PathBuf::as_path))
+        };
+        check(&outputs).unwrap();
+
+        let alias = dir.path().join("alias.json");
+        fs::hard_link(&outputs[0], &alias).unwrap();
+        outputs.push(alias);
+        let error = check(&outputs).unwrap_err().to_string();
+        assert!(error.contains("alias.json"), "{error}");
     }
 
     #[test]
