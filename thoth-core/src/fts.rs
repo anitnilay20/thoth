@@ -269,10 +269,8 @@ impl FtsIndex {
         let lower = phrase.to_lowercase();
         let matches = |&id: &usize| matches_phrase(&self.docs[id].text, field, &lower);
 
-        // Both fresh and cached postings fold only ASCII case. A single posting
-        // can miss Unicode case variants, and punctuation has no posting at all.
-        let first = tokenize_plain(phrase).into_iter().next();
-        let Some(word) = first.filter(|word| word.is_ascii()) else {
+        // Punctuation and whitespace have no posting to narrow the search.
+        let Some(word) = tokenize_plain(phrase).into_iter().next() else {
             return (0..self.docs.len()).filter(matches).collect();
         };
         let key = match field {
@@ -330,12 +328,13 @@ fn parse_query(raw: &str) -> ParsedQuery {
                     phrase.push(c);
                 }
             }
-            if !phrase.trim().is_empty() {
+            let field = token
+                .strip_suffix(':')
+                .filter(|s| !s.is_empty())
+                .map(str::to_ascii_lowercase);
+            if field.is_some() || !phrase.is_empty() {
                 groups.last_mut().unwrap().push(QueryClause::Phrase {
-                    field: token
-                        .strip_suffix(':')
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_ascii_lowercase),
+                    field,
                     phrase,
                     negated,
                 });
@@ -365,7 +364,7 @@ fn parse_query(raw: &str) -> ParsedQuery {
 fn parse_single_token(tok: &str, negated: bool) -> Option<QueryClause> {
     if let Some((field, val)) = tok.split_once(':') {
         let f = field.trim().to_ascii_lowercase();
-        let v = val.trim_matches('"').to_ascii_lowercase();
+        let v = val.trim_matches('"').to_lowercase();
         if !f.is_empty() && !v.is_empty() {
             return Some(if negated {
                 QueryClause::NegatedTerm {
@@ -395,9 +394,10 @@ fn parse_single_token(tok: &str, negated: bool) -> Option<QueryClause> {
 }
 
 fn tokenize_plain(text: &str) -> Vec<String> {
+    // Use the same Unicode lowercasing for indexing and phrase verification.
     text.split(|c: char| !c.is_alphanumeric() && c != '_')
         .filter(|s| !s.is_empty())
-        .map(|s| s.to_ascii_lowercase())
+        .map(str::to_lowercase)
         .collect()
 }
 
@@ -420,7 +420,13 @@ fn matches_phrase(text: &str, field: Option<&str>, phrase_lower: &str) -> bool {
     };
     map.into_iter().any(|(key, value)| {
         key.eq_ignore_ascii_case(field)
-            && scalar_text(value).is_some_and(|s| s.to_lowercase().contains(phrase_lower))
+            && scalar_text(value).is_some_and(|s| {
+                if phrase_lower.is_empty() {
+                    s.is_empty()
+                } else {
+                    s.to_lowercase().contains(phrase_lower)
+                }
+            })
     })
 }
 
@@ -478,11 +484,14 @@ fn cache_path_for(path: &Path) -> Option<PathBuf> {
     Some(root.join("fts").join(format!("{hash:016x}.json")))
 }
 
+// Unversioned caches used ASCII-only postings. Rebuild them in place once.
+const FTS_CACHE_VERSION: u8 = 2;
+
 fn try_load_cache(path: &Path, stamp: &FileStamp) -> Option<FtsIndex> {
     let cache_path = cache_path_for(path)?;
     let bytes = fs::read(cache_path).ok()?;
-    let index: FtsIndex = serde_json::from_slice(&bytes).ok()?;
-    if index.stamp.as_ref() == Some(stamp) {
+    let (version, index): (u8, FtsIndex) = serde_json::from_slice(&bytes).ok()?;
+    if version == FTS_CACHE_VERSION && index.stamp.as_ref() == Some(stamp) {
         Some(index)
     } else {
         None
@@ -496,7 +505,7 @@ fn try_save_cache(path: &Path, index: &FtsIndex) -> Result<(), String> {
     if let Some(parent) = cache_path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let bytes = serde_json::to_vec(index).map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec(&(FTS_CACHE_VERSION, index)).map_err(|e| e.to_string())?;
     fs::write(cache_path, bytes).map_err(|e| e.to_string())
 }
 
@@ -592,6 +601,48 @@ mod tests {
     }
 
     #[test]
+    fn whitespace_and_empty_field_phrases_are_literal_constraints() {
+        let index = FtsIndex::from_lines([
+            (1, r#"{"level":"error"}"#),
+            (2, r#"{"level":"error","msg":""}"#),
+            (3, r#"{"level":"error","msg":" "}"#),
+            (4, r#"{"level":"error","msg":"all clear"}"#),
+        ]);
+        for (query, expected) in [
+            (r#"level:error AND msg:" ""#, vec![3, 4]),
+            (r#"level:error -msg:" ""#, vec![1, 2]),
+            (r#"level:error msg:"""#, vec![2]),
+        ] {
+            let mut lines: Vec<_> = index
+                .search(query, 10)
+                .iter()
+                .map(|h| h.line_number)
+                .collect();
+            lines.sort_unstable();
+            assert_eq!(lines, expected, "{query}");
+        }
+    }
+
+    #[test]
+    fn ascii_phrases_include_unicode_case_variants() {
+        let index = FtsIndex::from_lines([
+            (1, r#"{"level":"error","msg":"Key missing"}"#),
+            (2, r#"{"level":"error","msg":"key missing"}"#),
+            (3, r#"{"level":"error","msg":"key available"}"#),
+        ]);
+        for query in [r#"msg:"key missing""#, r#""key missing""#] {
+            let hits = index.search(query, 10);
+            assert_eq!(
+                hits.iter().map(|h| h.line_number).collect::<Vec<_>>(),
+                [1, 2],
+                "{query}"
+            );
+        }
+        let hits = index.search(r#"level:error -msg:"key missing""#, 10);
+        assert_eq!(hits.iter().map(|h| h.line_number).collect::<Vec<_>>(), [3]);
+    }
+
+    #[test]
     fn field_phrases_keep_operators_and_json_escapes_in_the_value() {
         let index = FtsIndex::from_lines([
             (1, r#"{"msg":"red OR blue","level":"info"}"#),
@@ -665,6 +716,29 @@ mod tests {
             let mut lines: Vec<_> = hits.iter().map(|hit| hit.line_number).collect();
             lines.sort_unstable();
             assert_eq!(lines, [2, 3, 4], "{query}");
+        }
+    }
+
+    #[test]
+    fn rebuilds_legacy_ascii_postings_before_phrase_lookup() {
+        config_dir::isolate_for_tests();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sample.ndjson");
+        fs::write(&path, r#"{"msg":"Key missing"}"#).unwrap();
+        let mut legacy = FtsIndex::open_or_build(&path).unwrap();
+        let posting = legacy.postings.remove("msg:key").unwrap();
+        legacy.postings.insert("msg:Key".into(), posting);
+        fs::write(
+            cache_path_for(&path).unwrap(),
+            serde_json::to_vec(&legacy).unwrap(),
+        )
+        .unwrap();
+
+        let rebuilt = FtsIndex::open_or_build(&path).unwrap();
+        let cached = try_load_cache(&path, rebuilt.stamp.as_ref().unwrap()).unwrap();
+        for index in [rebuilt, cached] {
+            assert_eq!(index.search(r#"msg:"key missing""#, 10).len(), 1);
+            assert_eq!(index.search("msg:Key", 10).len(), 1);
         }
     }
 
