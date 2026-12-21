@@ -205,34 +205,16 @@ impl FtsIndex {
                         phrase,
                         negated,
                     } => {
-                        let phrase_lower = phrase.to_lowercase();
-                        let words = tokenize_plain(&phrase_lower);
-                        if words.is_empty() {
-                            continue;
-                        }
-                        // Narrow candidates via first term posting.
-                        let first_key = match field {
-                            Some(f) => format!("{f}:{}", words[0]),
-                            None => words[0].clone(),
-                        };
-                        let Some(list) = self.postings.get(&first_key) else {
-                            if *negated {
-                                continue;
-                            }
-                            candidates = Some(HashSet::new());
-                            break;
-                        };
-                        let matches = list.iter().filter_map(|&(doc_id, _)| {
-                            matches_phrase(&self.docs[doc_id].text, field.as_deref(), &phrase_lower)
-                                .then_some(doc_id)
-                        });
+                        let set = self.phrase_matches(field.as_deref(), phrase);
                         if *negated {
-                            excluded.extend(matches);
+                            excluded.extend(set);
                             continue;
                         }
-                        let mut set = HashSet::new();
-                        for doc_id in matches {
-                            set.insert(doc_id);
+                        if set.is_empty() {
+                            candidates = Some(set);
+                            break;
+                        }
+                        for &doc_id in &set {
                             *group_scores.entry(doc_id).or_insert(0.0) += 2.0;
                         }
                         candidates = Some(match candidates {
@@ -281,6 +263,29 @@ impl FtsIndex {
         });
         hits.truncate(limit);
         hits
+    }
+
+    fn phrase_matches(&self, field: Option<&str>, phrase: &str) -> HashSet<usize> {
+        let lower = phrase.to_lowercase();
+        let matches = |&id: &usize| matches_phrase(&self.docs[id].text, field, &lower);
+
+        // Both fresh and cached postings fold only ASCII case. A single posting
+        // can miss Unicode case variants, and punctuation has no posting at all.
+        let first = tokenize_plain(phrase).into_iter().next();
+        let Some(word) = first.filter(|word| word.is_ascii()) else {
+            return (0..self.docs.len()).filter(matches).collect();
+        };
+        let key = match field {
+            Some(f) => format!("{f}:{word}"),
+            None => word,
+        };
+        self.postings
+            .get(&key)
+            .into_iter()
+            .flatten()
+            .map(|&(id, _)| id)
+            .filter(matches)
+            .collect()
     }
 }
 
@@ -409,7 +414,6 @@ fn matches_phrase(text: &str, field: Option<&str>, phrase_lower: &str) -> bool {
     let Some(field) = field else {
         return text.to_lowercase().contains(phrase_lower);
     };
-    // The posting only establishes that the first word occurs in this field.
     // Check the full phrase in the same decoded value, never in a sibling field.
     let Ok(Value::Object(map)) = serde_json::from_str(text) else {
         return false;
@@ -540,6 +544,51 @@ mod tests {
         ]);
         let hits = index.search(r#"msg:"Connection Refused""#, 10);
         assert_eq!(hits.iter().map(|h| h.line_number).collect::<Vec<_>>(), [3]);
+    }
+
+    #[test]
+    fn punctuation_only_phrases_constrain_matches_and_exclusions() {
+        let index = FtsIndex::from_lines([
+            (1, r#"{"msg":"ready","detail":"!!!","level":"error"}"#),
+            (2, r#"{"msg":"stop!!!","level":"error"}"#),
+            (3, r#"{"msg":"!!!","level":"info"}"#),
+        ]);
+        for (query, expected) in [
+            (r#"level:error AND msg:"!!!""#, 2),
+            (r#"-msg:"!!!" level:error"#, 1),
+            (r#""!!!" level:info"#, 3),
+        ] {
+            let hits = index.search(query, 10);
+            assert_eq!(
+                hits.iter().map(|h| h.line_number).collect::<Vec<_>>(),
+                [expected],
+                "{query}"
+            );
+        }
+        assert!(index.search(r#"level:error msg:"---""#, 10).is_empty());
+        assert!(index.search(r#"level:error -"!!!""#, 10).is_empty());
+    }
+
+    #[test]
+    fn unicode_phrases_match_both_cases_in_fresh_and_cached_indexes() {
+        let fresh = FtsIndex::from_lines([
+            (1, r#"{"msg":"Ärger heute"}"#),
+            (2, r#"{"msg":"ärger heute"}"#),
+            (3, r#"{"msg":"ok","detail":"Ärger heute"}"#),
+        ]);
+        let cached: FtsIndex =
+            serde_json::from_slice(&serde_json::to_vec(&fresh).unwrap()).unwrap();
+        for index in [&fresh, &cached] {
+            for query in [r#"msg:"Ärger heute""#, r#"msg:"ärger heute""#] {
+                let hits = index.search(query, 10);
+                assert_eq!(
+                    hits.iter().map(|h| h.line_number).collect::<Vec<_>>(),
+                    [1, 2],
+                    "{query}"
+                );
+            }
+            assert_eq!(index.search(r#""Ärger heute""#, 10).len(), 3);
+        }
     }
 
     #[test]
