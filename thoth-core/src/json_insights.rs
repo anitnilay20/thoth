@@ -178,48 +178,51 @@ fn json_type(v: &Value) -> &'static str {
 
 /// Infer a JSON Schema (Draft 2020-12) from a sample of JSON records.
 pub fn infer_json_schema(records: &[Value]) -> Value {
-    let mut properties = Map::new();
-    let mut field_types: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut field_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut record_types = BTreeSet::new();
+    let mut object_count = 0;
+    let mut fields: BTreeMap<&str, (usize, BTreeSet<&str>)> = BTreeMap::new();
 
     for rec in records {
+        record_types.insert(json_type(rec));
         if let Some(obj) = rec.as_object() {
+            object_count += 1;
             for (k, v) in obj {
-                *field_counts.entry(k.clone()).or_insert(0) += 1;
-                field_types
-                    .entry(k.clone())
-                    .or_default()
-                    .insert(json_type(v).to_string());
+                let (count, types) = fields.entry(k).or_default();
+                *count += 1;
+                types.insert(json_type(v));
             }
         }
     }
 
+    // Keep the default object schema when there is no sample to infer from.
+    if records.is_empty() {
+        record_types.insert("object");
+    }
+
+    let mut properties = Map::new();
     let mut required = Vec::new();
-    let total = records.len();
-    for (k, types) in field_types {
-        if total > 0
-            && field_counts.get(&k).copied().unwrap_or(0) == total
-            && !types.contains("null")
-        {
-            required.push(Value::String(k.clone()));
+    for (key, (count, types)) in fields {
+        // `required` checks key presence in objects, even when the value is null.
+        if count == object_count {
+            required.push(key);
         }
-        let non_null: Vec<String> = types.into_iter().filter(|t| t != "null").collect();
-        let schema_ty = if non_null.len() == 1 {
-            Value::String(non_null[0].clone())
-        } else if non_null.is_empty() {
-            Value::String("null".to_string())
-        } else {
-            Value::Array(non_null.into_iter().map(Value::String).collect())
-        };
-        properties.insert(k, json!({ "type": schema_ty }));
+        properties.insert(key.to_owned(), json!({ "type": schema_type(types) }));
     }
 
     json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "type": "object",
+        "type": schema_type(record_types),
         "properties": properties,
         "required": required,
     })
+}
+
+fn schema_type(types: BTreeSet<&str>) -> Value {
+    if types.len() == 1 {
+        json!(types.first())
+    } else {
+        json!(types)
+    }
 }
 
 /// Translate a natural-language question (e.g. `"show me all users from California"`,
@@ -346,6 +349,40 @@ mod tests {
                 .iter()
                 .any(|a| a.field == "amount" && a.kind == "numeric_outlier")
         );
+    }
+
+    #[test]
+    fn schema_distinguishes_null_values_from_missing_fields() {
+        let records = [
+            json!({"name": "Ada", "alias": "A", "note": null, "age": 35}),
+            json!({"name": null, "alias": null, "note": null}),
+            json!({"name": "Lin", "note": null}),
+        ];
+
+        let schema = analyze_records(&records).schema;
+        assert_eq!(schema["required"], json!(["name", "note"]));
+        assert_eq!(
+            schema["properties"]["name"]["type"],
+            json!(["null", "string"])
+        );
+        assert_eq!(
+            schema["properties"]["alias"]["type"],
+            json!(["null", "string"])
+        );
+        assert_eq!(schema["properties"]["note"]["type"], "null");
+        assert_eq!(schema["properties"]["age"]["type"], "integer");
+    }
+
+    #[test]
+    fn schema_includes_non_object_records() {
+        let schema =
+            infer_json_schema(&[json!({"id": 1}), json!(null), json!(42), json!({"id": 2})]);
+        assert_eq!(schema["type"], json!(["integer", "null", "object"]));
+        assert_eq!(schema["required"], json!(["id"]));
+        assert_eq!(schema["properties"]["id"]["type"], "integer");
+
+        assert_eq!(infer_json_schema(&[json!(false)])["type"], "boolean");
+        assert_eq!(infer_json_schema(&[])["type"], "object");
     }
 
     #[test]
