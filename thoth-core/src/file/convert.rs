@@ -325,7 +325,7 @@ mod tests {
         fs::write(&input, "id,name\n1,ada\n").unwrap();
         fs::write(&output, "old contents").unwrap();
         let paths = convert_batch(&[input], dir.path(), ExportFormat::Json, None).unwrap();
-        assert_eq!(paths, [output.clone()]);
+        assert_eq!(paths, std::slice::from_ref(&output));
         assert!(fs::read_to_string(output).unwrap().contains("ada"));
     }
 
