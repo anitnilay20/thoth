@@ -363,22 +363,13 @@ fn parse_query(raw: &str) -> ParsedQuery {
 }
 
 fn parse_single_token(tok: &str, negated: bool) -> Option<QueryClause> {
-    let (field, value) = match tok.split_once(':') {
-        Some((name, val)) if !name.is_empty() && !val.trim_matches('"').is_empty() => {
-            (Some(name.to_ascii_lowercase()), val.trim_matches('"'))
-        }
-        _ => (None, words(tok).next()?),
+    let (field, term) = match tok.split_once(':') {
+        Some((name, val)) if !name.is_empty() && !val.trim_matches('"').is_empty() => (
+            Some(name.to_ascii_lowercase()),
+            search_text(val.trim_matches('"')),
+        ),
+        _ => (None, words(&search_text(tok)).next()?.to_owned()),
     };
-    let term = search_text(value);
-    // Lowercasing one word can produce multiple tokens. Check the full value
-    // rather than matching only the first token of a word such as İstanbul.
-    if value.chars().all(is_word_char) && !term.chars().all(is_word_char) {
-        return Some(QueryClause::Phrase {
-            field,
-            phrase: value.to_owned(),
-            negated,
-        });
-    }
     Some(if negated {
         QueryClause::NegatedTerm { field, term }
     } else {
@@ -387,13 +378,17 @@ fn parse_single_token(tok: &str, negated: bool) -> Option<QueryClause> {
 }
 
 fn search_text(text: &str) -> String {
+    let mut lower = text.to_lowercase();
     // A sigma can lowercase differently in isolation and in the full value.
-    let lower = text.to_lowercase();
     if lower.contains('ς') {
-        lower.replace('ς', "σ")
-    } else {
-        lower
+        lower = lower.replace('ς', "σ");
     }
+    // Lowercasing İ produces i + U+0307. Keep both spellings as one
+    // letter so the dot cannot split a token or create a word boundary.
+    if lower.contains('\u{0307}') {
+        lower = lower.replace("i\u{0307}", "İ");
+    }
+    lower
 }
 
 fn is_word_char(c: char) -> bool {
@@ -435,7 +430,16 @@ fn contains_phrase(value: &str, phrase: &str) -> bool {
         {
             return true;
         }
-        offset = value.ceil_char_boundary(start + 1);
+        if left {
+            // No valid start lies inside this word. Only skip the first word
+            // so overlapping phrases like "go go" in "xgo go go" still match.
+            let Some(word_end) = value[start..].find(|c| !is_word_char(c)) else {
+                return false;
+            };
+            offset = start + word_end;
+        } else {
+            offset = value.ceil_char_boundary(start + 1);
+        }
     }
     false
 }
@@ -508,8 +512,8 @@ fn cache_path_for(path: &Path) -> Option<PathBuf> {
     Some(root.join("fts").join(format!("{hash:016x}.json")))
 }
 
-// Rebuild older postings that split words before Unicode lowercasing.
-const FTS_CACHE_VERSION: u8 = 3;
+// Older postings can split dotted I from the rest of its word.
+const FTS_CACHE_VERSION: u8 = 4;
 
 fn try_load_cache(path: &Path, stamp: &FileStamp) -> Option<FtsIndex> {
     let cache_path = cache_path_for(path)?;
@@ -694,6 +698,44 @@ mod tests {
         }
         let hits = index.search(r#"disk -msg:"disk full""#, 10);
         assert_eq!(hits.iter().map(|h| h.line_number).collect::<Vec<_>>(), [3]);
+    }
+
+    #[test]
+    fn decomposed_bare_tokens_preserve_the_complete_word() {
+        let index = FtsIndex::from_lines([(1, "İstanbul error"), (2, "i error"), (3, "don")]);
+        for (query, expected) in [
+            ("i\u{0307}stanbul", 1),
+            ("(error -i\u{0307}stanbul", 2),
+            ("don't", 3),
+        ] {
+            let hits = index.search(query, 10);
+            assert_eq!(
+                hits.iter().map(|h| h.line_number).collect::<Vec<_>>(),
+                [expected],
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn dotted_i_is_a_whole_letter_at_phrase_boundaries() {
+        let index = FtsIndex::from_lines([(1, r#"{"msg":"İstanbul"}"#), (2, r#"{"msg":"İ"}"#)]);
+        for query in [r#"msg:"İ""#, "msg:İ", "msg:i\u{0307}"] {
+            let hits = index.search(query, 10);
+            assert_eq!(
+                hits.iter().map(|h| h.line_number).collect::<Vec<_>>(),
+                [2],
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn phrase_skips_long_partial_matches_and_keeps_overlaps() {
+        let word = "a".repeat(5000);
+        let value = format!("{word}{word} {word}");
+        assert!(contains_phrase(&value, &word));
+        assert!(!contains_phrase(&format!("{word}{word}"), &word));
         assert!(contains_phrase("xgo go go", "go go"));
     }
 
@@ -708,6 +750,7 @@ mod tests {
             r#"msg:"İstanbul""#,
             "msg:\"i\u{0307}stanbul\"",
             r#""İstanbul""#,
+            "msg:i\u{0307}stanbul",
         ] {
             assert_eq!(index.search(query, 10).len(), 2, "{query}");
         }
@@ -718,6 +761,11 @@ mod tests {
         );
         assert_eq!(index.search("msg:İstanbul", 10).len(), 2);
         assert_eq!(index.search("İstanbul", 10).len(), 2);
+        assert!(
+            index
+                .search("level:error -msg:i\u{0307}stanbul", 10)
+                .is_empty()
+        );
     }
 
     #[test]
