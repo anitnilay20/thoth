@@ -151,7 +151,8 @@ impl FtsIndex {
     ///   * bare terms (`connection refused`)
     ///   * `AND` / `OR` operators
     ///   * negated terms (`-debug`)
-    ///   * quoted phrases (`"connection refused"`, `msg:"disk full"`, `-msg:"disk full"`)
+    ///   * quoted phrases with whole-word boundaries (`"connection refused"`,
+    ///     `msg:"disk full"`, `-msg:"disk full"`). Whitespace and punctuation are literal.
     ///   * field-scoped terms (`host:prod`, `level:error`)
     pub fn search(&self, query: &str, limit: usize) -> Vec<FtsHit> {
         let parsed = parse_query(query);
@@ -266,16 +267,16 @@ impl FtsIndex {
     }
 
     fn phrase_matches(&self, field: Option<&str>, phrase: &str) -> HashSet<usize> {
-        let lower = phrase.to_lowercase();
+        let lower = search_text(phrase);
         let matches = |&id: &usize| matches_phrase(&self.docs[id].text, field, &lower);
 
         // Punctuation and whitespace have no posting to narrow the search.
-        let Some(word) = tokenize_plain(phrase).into_iter().next() else {
+        let Some(word) = words(&lower).next() else {
             return (0..self.docs.len()).filter(matches).collect();
         };
         let key = match field {
             Some(f) => format!("{f}:{word}"),
-            None => word,
+            None => word.to_owned(),
         };
         self.postings
             .get(&key)
@@ -362,43 +363,50 @@ fn parse_query(raw: &str) -> ParsedQuery {
 }
 
 fn parse_single_token(tok: &str, negated: bool) -> Option<QueryClause> {
-    if let Some((field, val)) = tok.split_once(':') {
-        let f = field.trim().to_ascii_lowercase();
-        let v = val.trim_matches('"').to_lowercase();
-        if !f.is_empty() && !v.is_empty() {
-            return Some(if negated {
-                QueryClause::NegatedTerm {
-                    field: Some(f),
-                    term: v,
-                }
-            } else {
-                QueryClause::Term {
-                    field: Some(f),
-                    term: v,
-                }
-            });
+    let (field, value) = match tok.split_once(':') {
+        Some((name, val)) if !name.is_empty() && !val.trim_matches('"').is_empty() => {
+            (Some(name.to_ascii_lowercase()), val.trim_matches('"'))
         }
+        _ => (None, words(tok).next()?),
+    };
+    let term = search_text(value);
+    // Lowercasing one word can produce multiple tokens. Check the full value
+    // rather than matching only the first token of a word such as İstanbul.
+    if value.chars().all(is_word_char) && !term.chars().all(is_word_char) {
+        return Some(QueryClause::Phrase {
+            field,
+            phrase: value.to_owned(),
+            negated,
+        });
     }
-    let clean = tokenize_plain(tok).into_iter().next()?;
     Some(if negated {
-        QueryClause::NegatedTerm {
-            field: None,
-            term: clean,
-        }
+        QueryClause::NegatedTerm { field, term }
     } else {
-        QueryClause::Term {
-            field: None,
-            term: clean,
-        }
+        QueryClause::Term { field, term }
     })
 }
 
+fn search_text(text: &str) -> String {
+    // A sigma can lowercase differently in isolation and in the full value.
+    let lower = text.to_lowercase();
+    if lower.contains('ς') {
+        lower.replace('ς', "σ")
+    } else {
+        lower
+    }
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c| !is_word_char(c)).filter(|s| !s.is_empty())
+}
+
 fn tokenize_plain(text: &str) -> Vec<String> {
-    // Use the same Unicode lowercasing for indexing and phrase verification.
-    text.split(|c: char| !c.is_alphanumeric() && c != '_')
-        .filter(|s| !s.is_empty())
-        .map(str::to_lowercase)
-        .collect()
+    // Split after lowercasing so İ and i followed by a combining dot agree.
+    words(&search_text(text)).map(str::to_owned).collect()
 }
 
 fn scalar_text(value: Value) -> Option<String> {
@@ -410,9 +418,31 @@ fn scalar_text(value: Value) -> Option<String> {
     }
 }
 
+fn contains_phrase(value: &str, phrase: &str) -> bool {
+    if phrase.is_empty() {
+        return value.is_empty();
+    }
+    let value = search_text(value);
+    let left = phrase.starts_with(is_word_char);
+    let right = phrase.ends_with(is_word_char);
+    // Retry overlapping occurrences if a match starts or ends inside a word.
+    let mut offset = 0;
+    while let Some(relative) = value[offset..].find(phrase) {
+        let start = offset + relative;
+        let end = start + phrase.len();
+        if (!left || !value[..start].ends_with(is_word_char))
+            && (!right || !value[end..].starts_with(is_word_char))
+        {
+            return true;
+        }
+        offset = value.ceil_char_boundary(start + 1);
+    }
+    false
+}
+
 fn matches_phrase(text: &str, field: Option<&str>, phrase_lower: &str) -> bool {
     let Some(field) = field else {
-        return text.to_lowercase().contains(phrase_lower);
+        return contains_phrase(text, phrase_lower);
     };
     // Check the full phrase in the same decoded value, never in a sibling field.
     let Ok(Value::Object(map)) = serde_json::from_str(text) else {
@@ -420,13 +450,7 @@ fn matches_phrase(text: &str, field: Option<&str>, phrase_lower: &str) -> bool {
     };
     map.into_iter().any(|(key, value)| {
         key.eq_ignore_ascii_case(field)
-            && scalar_text(value).is_some_and(|s| {
-                if phrase_lower.is_empty() {
-                    s.is_empty()
-                } else {
-                    s.to_lowercase().contains(phrase_lower)
-                }
-            })
+            && scalar_text(value).is_some_and(|s| contains_phrase(&s, phrase_lower))
     })
 }
 
@@ -484,8 +508,8 @@ fn cache_path_for(path: &Path) -> Option<PathBuf> {
     Some(root.join("fts").join(format!("{hash:016x}.json")))
 }
 
-// Unversioned caches used ASCII-only postings. Rebuild them in place once.
-const FTS_CACHE_VERSION: u8 = 2;
+// Rebuild older postings that split words before Unicode lowercasing.
+const FTS_CACHE_VERSION: u8 = 3;
 
 fn try_load_cache(path: &Path, stamp: &FileStamp) -> Option<FtsIndex> {
     let cache_path = cache_path_for(path)?;
@@ -640,6 +664,70 @@ mod tests {
         }
         let hits = index.search(r#"level:error -msg:"key missing""#, 10);
         assert_eq!(hits.iter().map(|h| h.line_number).collect::<Vec<_>>(), [3]);
+    }
+
+    #[test]
+    fn phrases_reject_partial_words_at_either_end() {
+        let index = FtsIndex::from_lines([
+            (1, r#"{"msg":"reconnect now"}"#),
+            (2, r#"{"msg":"connection refused"}"#),
+            (3, r#"{"msg":"disk fuller"}"#),
+            (4, r#"{"msg":"disk full!"}"#),
+            (5, r#"{"msg":"disk_full"}"#),
+        ]);
+        for query in [
+            r#"msg:"connect""#,
+            r#""connect""#,
+            r#"msg:"isk full""#,
+            r#"msg:"connection refuse""#,
+            r#"msg:"full" AND disk_full"#,
+        ] {
+            assert!(index.search(query, 10).is_empty(), "{query}");
+        }
+        for query in [r#"msg:"disk full""#, r#""disk full""#] {
+            let hits = index.search(query, 10);
+            assert_eq!(
+                hits.iter().map(|h| h.line_number).collect::<Vec<_>>(),
+                [4],
+                "{query}"
+            );
+        }
+        let hits = index.search(r#"disk -msg:"disk full""#, 10);
+        assert_eq!(hits.iter().map(|h| h.line_number).collect::<Vec<_>>(), [3]);
+        assert!(contains_phrase("xgo go go", "go go"));
+    }
+
+    #[test]
+    fn dotted_i_matches_before_and_after_lowercase_expansion() {
+        let index = FtsIndex::from_lines([
+            (1, r#"{"msg":"İstanbul","level":"error"}"#),
+            (2, "{\"msg\":\"i\u{0307}stanbul\",\"level\":\"error\"}"),
+            (3, r#"{"msg":"i","level":"info"}"#),
+        ]);
+        for query in [
+            r#"msg:"İstanbul""#,
+            "msg:\"i\u{0307}stanbul\"",
+            r#""İstanbul""#,
+        ] {
+            assert_eq!(index.search(query, 10).len(), 2, "{query}");
+        }
+        assert!(
+            index
+                .search(r#"level:error -msg:"İstanbul""#, 10)
+                .is_empty()
+        );
+        assert_eq!(index.search("msg:İstanbul", 10).len(), 2);
+        assert_eq!(index.search("İstanbul", 10).len(), 2);
+    }
+
+    #[test]
+    fn sigma_matches_independently_of_surrounding_letters() {
+        let index = FtsIndex::from_lines([
+            (1, r#"{"level":"error","msg":"ΟΣ\u0301Α"}"#),
+            (2, r#"{"level":"error","msg":"ος"}"#),
+        ]);
+        assert_eq!(index.search(r#"msg:"ΟΣ""#, 10).len(), 2);
+        assert!(index.search(r#"level:error -msg:"ΟΣ""#, 10).is_empty());
     }
 
     #[test]
